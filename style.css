@@ -1,0 +1,249 @@
+/* ================= 1. SHARED THEME ================= */
+:root {
+  color-scheme: light;
+  --ink: #17213a;
+  --muted: #788198;
+  --line: #e9edf4;
+  --surface: #fff;
+  --canvas: #f5f7fb;
+  --purple: #6b5ce7;
+  --green: #15956b;
+  --red: #d34b60;
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--ink); background: radial-gradient(ellipse at 82% 0%, rgba(221, 217, 255, .32), transparent 31rem), var(--canvas); }
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+h1, h2, p { margin-top: 0; }
+h1 { margin-bottom: 8px; font-size: clamp(26px, 3vw, 35px); letter-spacing: -.8px; }
+h2 { margin-bottom: 6px; font-size: 20px; }
+
+/* ================= 2. BRAND AND LOGIN SCREEN ================= */
+.page-shell { 
+  max-width: 1540px; 
+  margin: 0 auto; 
+  padding: 0 42px 36px; 
+}
+
+.brand {
+   display: inline-flex; 
+   gap: 12px; 
+   align-items: center; 
+   color: inherit; 
+   text-decoration: none; 
+  }
+
+.brand-mark { 
+  width: 40px;
+  height: 40px; 
+  display: grid;
+  place-items: center;
+  border-radius: 13px; 
+  color: #fff; 
+  background: linear-gradient(145deg, #897af4, #5a4bd0); 
+  font-size: 20px; 
+  font-weight: 800; 
+  box-shadow: 0 6px 14px #6555d436;
+ }
+
+.brand-copy { 
+  display: grid; 
+  gap: 1px;
+}
+
+ .brand-copy strong { 
+  font-size: 17px; 
+  font-weight: 800; 
+  letter-spacing: -.5px; 
+}
+.brand-copy strong span { color: var(--purple); }
+.brand-copy small { color: #9299ab; font-size: 9px; font-weight: 700; letter-spacing: 1.1px; }
+.login-screen { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 30px 16px 20px; }
+.login-card { width: min(100%, 430px); padding: 32px 36px 26px; border: 1px solid #e8ecf3; border-radius: 17px; background: #fff; box-shadow: 0 16px 48px rgba(30, 42, 75, .08); }
+.login-brand { margin-bottom: 30px; }
+.login-card h1 { margin-bottom: 8px; font-size: 28px; }
+.login-copy, .section-copy { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.login-copy { margin-bottom: 22px; }
+.login-card .form-field { margin: 14px 0; }
+.login-submit { width: 100%; margin-top: 8px; }
+.login-submit span { float: right; }
+.login-hint { display: grid; gap: 7px; margin-top: 22px; padding: 13px 14px; border: 1px solid #f0effa; border-radius: 9px; color: #7e879a; background: #faf9ff; font-size: 10px; }
+.login-hint strong { color: #515b72; font-size: 11px; }
+.login-hint code { color: #6758d6; font-family: Consolas, monospace; }
+.login-footer { margin: 18px 0 0; color: #a0a6b5; font-size: 9px; font-weight: 700; letter-spacing: 1.2px; text-align: center; }
+.eyebrow { margin: 0 0 8px; color: #8991a5; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; }
+.login-error { margin: 10px 0; padding: 10px; border-radius: 7px; color: #a4384a; background: #fff0f2; font-size: 12px; }
+
+/* ================= 3. HEADER AND NAVIGATION ================= */
+.topbar { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid rgba(226, 230, 240, .8); }
+.header-actions { display: flex; align-items: center; gap: 10px; }
+.server-status, .session-badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #e6eee9; border-radius: 99px; background: #fff; color: #667366; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.session-badge { border-color: #e8e5fb; color: #6254c9; background: #faf9ff; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #28b47f; box-shadow: 0 0 0 3px #e5f7ef; }
+.logout-button { min-height: 34px; padding: 0 12px; border: 1px solid #e8ebf2; border-radius: 8px; color: #737d92; background: #fff; font-size: 11px; font-weight: 700; }
+.logout-button:hover, .secondary-button:hover { color: #6152cf; background: #faf9ff; }
+.main-navigation { display: flex; gap: 6px; overflow-x: auto; padding: 13px 0; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.nav-tab { flex: 0 0 auto; min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; color: #6d778d; background: transparent; font-size: 11px; font-weight: 650; }
+.nav-tab:hover { color: #5749c9; background: #f0eeff; }
+.nav-tab.active { border-color: #e5e1fc; color: #594bc9; background: #f0eeff; }
+
+/* ================= 4. DASHBOARD AND PROFILE CARDS ================= */
+main { padding-top: 28px; }
+.welcome { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 24px; }
+.welcome-copy { margin: 0; color: var(--muted); font-size: 13px; }
+.today-card { display: flex; gap: 11px; align-items: center; padding: 10px 13px; border: 1px solid #e9ebf2; border-radius: 11px; background: rgba(255,255,255,.82); }
+.today-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--purple); background: #f0eeff; }
+.today-card span:last-child { display: grid; gap: 3px; }
+.today-card small { color: #9aa1b1; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+.today-card strong { font-size: 11px; }
+.stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 23px; }
+.stat-card, .content-card, .profile-card { border: 1px solid #e9edf4; border-radius: 13px; background: var(--surface); box-shadow: 0 4px 16px rgba(30, 42, 75, .025); }
+.stat-card { min-height: 120px; padding: 17px 18px; }
+.stat-label { color: #69738a; font-size: 11px; font-weight: 600; }
+.stat-value { display: block; margin-top: 11px; font-size: 25px; font-weight: 800; }
+.stat-note { display: block; margin-top: 3px; color: #a0a6b5; font-size: 10px; }
+.profile-card { display: flex; align-items: center; gap: 15px; padding: 20px; }
+.profile-avatar, .avatar { display: grid; flex: 0 0 auto; place-items: center; border-radius: 12px; color: #6658cc; background: #f0eeff; font-weight: 800; }
+.profile-avatar { width: 52px; height: 52px; }
+.profile-card h2 { margin: 0 0 5px; }
+.profile-meta { margin: 0; color: #828ba0; font-size: 11px; }
+.page-footnote { margin: 16px 0 0; color: #a0a6b5; text-align: center; font-size: 10px; }
+
+/* ================= 5. TABLES, SEARCH, AND ACTIONS ================= */
+.content-card { overflow: hidden; margin-bottom: 20px; }
+.card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 19px 21px; }
+.card-heading h2 { margin-bottom: 4px; }
+.card-heading .section-copy { margin: 0; }
+.table-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 20px; border-top: 1px solid #f0f2f6; border-bottom: 1px solid #edf0f5; background: #fcfcfe; }
+.search-box { width: min(380px, 100%); height: 37px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #e8ebf2; border-radius: 8px; background: #fff; }
+.search-box input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); font-size: 11px; }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; min-width: 620px; border-collapse: collapse; text-align: left; }
+thead { background: #fbfcfe; }
+th { padding: 12px 14px; color: #98a0b0; font-size: 9px; font-weight: 700; letter-spacing: .7px; white-space: nowrap; }
+td { height: 55px; padding: 9px 14px; border-top: 1px solid #f0f2f6; color: #69738a; font-size: 11px; }
+th:first-child, td:first-child { padding-left: 21px; }
+.student-cell { display: flex; align-items: center; gap: 9px; }
+.avatar { width: 30px; height: 30px; border-radius: 9px; font-size: 10px; }
+.student-name { color: #25304a; font-size: 11px; font-weight: 700; }
+.muted-cell { color: #929aab; }
+.row-actions, .mark-actions { display: flex; gap: 6px; }
+.small-button, .mark-button { min-height: 29px; padding: 0 9px; border: 1px solid #e8ebf1; border-radius: 6px; color: #737d92; background: #fff; font-size: 10px; font-weight: 600; }
+.small-button.danger:hover, .mark-button.absent:hover { border-color: #f0c4ca; color: #bd4c5d; background: #fff7f8; }
+.small-button:hover, .mark-button:hover { border-color: #b7e5d2; color: #14825e; background: #f1fbf6; }
+.mark-button.active.present { border-color: #c5ead9; color: #14825e; background: #effaf5; }
+.mark-button.active.absent { border-color: #f2cbd0; color: #bd4c5d; background: #fff4f5; }
+.badge { display: inline-flex; padding: 5px 8px; border-radius: 6px; color: #16835f; background: #eaf8f1; font-size: 10px; font-weight: 700; }
+.badge.low { color: #c04b5c; background: #fff0f1; }
+.empty-state { padding: 35px 20px; color: #929aab; text-align: center; font-size: 12px; }
+.notice { margin: 14px 0; padding: 10px 12px; border-radius: 8px; color: #286c54; background: #edf9f3; font-size: 12px; }
+.notice.error { color: #a4384a; background: #fff0f2; }
+
+/* ================= 6. FORMS AND STUDENT DIALOG ================= */
+.form-field { display: grid; gap: 7px; margin: 13px 0; color: #59647a; font-size: 11px; font-weight: 700; }
+.form-field input, .form-field select { width: 100%; height: 40px; padding: 0 11px; border: 1px solid #e5e9f0; border-radius: 8px; outline: none; color: var(--ink); background: #fff; font-size: 12px; }
+.form-field input:focus, .form-field select:focus { border-color: #887be8; box-shadow: 0 0 0 3px #887be81c; }
+.primary-button, .secondary-button { min-height: 38px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 11px; font-weight: 700; }
+.primary-button { color: #fff; background: #6858df; box-shadow: 0 4px 10px #6858df26; }
+.primary-button:hover { background: #5949d0; }
+.primary-button:disabled { cursor: wait; opacity: .65; }
+.secondary-button { border: 1px solid var(--line); color: #68728a; background: #fff; }
+.student-dialog { width: min(430px, calc(100% - 30px)); padding: 23px; border: 1px solid #e8ecf3; border-radius: 15px; color: var(--ink); box-shadow: 0 24px 80px #1a214033; }
+.student-dialog::backdrop { background: #1c244266; backdrop-filter: blur(2px); }
+.dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; }
+.dialog-heading .eyebrow { margin-bottom: 6px; }
+.dialog-heading h2 { margin: 0; }
+.student-dialog .section-copy { margin: 10px 0 18px; }
+.icon-button { width: 30px; height: 30px; border: 0; border-radius: 8px; color: #818a9d; background: #f3f5f8; font-size: 20px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+
+/* ================= 7. RESPONSIVE LAYOUT ================= */
+@media (max-width: 850px) {
+  .page-shell { padding-right: 22px; padding-left: 22px; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .page-shell { padding: 0 14px 24px; }
+  .login-card { padding: 27px 22px 22px; }
+  .topbar { min-height: 68px; }
+  .header-actions { gap: 5px; }
+  .session-badge { display: none; }
+  .server-status { padding: 7px 8px; font-size: 10px; }
+  .logout-button { min-height: 31px; padding: 0 8px; font-size: 10px; }
+  .main-navigation { margin: 0 -14px; padding: 11px 14px; }
+  main { padding-top: 22px; }
+  .welcome { align-items: flex-start; }
+  .welcome-copy { max-width: 235px; line-height: 1.5; }
+  .today-card { gap: 7px; padding: 8px; }
+  .today-card strong { font-size: 9px; }
+  .stats-grid { gap: 9px; }
+  .stat-card { min-height: 108px; padding: 13px; }
+  .card-heading { align-items: flex-start; padding: 16px 13px; }
+  .card-heading .primary-button { padding: 0 9px; font-size: 10px; }
+  .table-toolbar { align-items: stretch; flex-direction: column; padding: 10px 13px; }
+  th:first-child, td:first-child { padding-left: 13px; }
+}
+
+/* ================= 8. CAMPUS CHECK-IN AND DAILY CODE ================= */
+.daily-code-card { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 20px; padding: 21px 23px; border: 1px solid #e4e0fb; border-radius: 14px; background: linear-gradient(120deg, #fff, #f7f5ff); box-shadow: 0 6px 22px rgba(30, 42, 75, .035); }
+.daily-code-card h2 { margin-bottom: 5px; }
+.daily-code-card .section-copy { margin: 0; }
+.daily-code-value { min-width: 150px; padding: 12px 18px; border: 1px dashed #bdb4f5; border-radius: 10px; color: #594bc9; background: #fff; font: 800 28px Consolas, monospace; letter-spacing: 3px; text-align: center; }
+.self-attendance-body { padding: 0 21px 20px; }
+.attendance-status-banner { display: flex; flex-direction: column; gap: 4px; padding: 13px 15px; border-radius: 9px; font-size: 12px; }
+.attendance-status-banner strong { font-size: 13px; }
+.attendance-status-banner span { font-size: 11px; }
+.attendance-status-banner.present { color: #176f52; background: #eaf8f1; }
+.attendance-status-banner.absent { color: #a4384a; background: #fff0f2; }
+.attendance-status-banner.not-marked { color: #765714; background: #fff7e6; }
+.self-attendance-form { display: flex; align-items: flex-end; gap: 11px; margin-top: 13px; }
+.self-attendance-form .form-field { flex: 1; margin: 0; }
+.self-attendance-form button { flex: 0 0 auto; margin-bottom: 1px; }
+
+@media (max-width: 560px) {
+  .daily-code-card { align-items: flex-start; flex-direction: column; padding: 17px 14px; }
+  .daily-code-value { width: 100%; }
+  .self-attendance-body { padding: 0 13px 15px; }
+  .self-attendance-form { align-items: stretch; flex-direction: column; }
+}
+
+/* ================= 9. LEAVE APPLICATIONS AND ADMIN CALENDAR ================= */
+.calendar-button { min-height: 34px; padding: 0 12px; border: 1px solid #e5e1fc; border-radius: 8px; color: #594bc9; background: #f0eeff; font-size: 11px; font-weight: 700; }
+.calendar-button:hover { background: #e8e4ff; }
+.calendar-button.active { border-color: #bdb4f5; background: #e8e4ff; }
+.form-field textarea { width: 100%; min-height: 96px; padding: 10px 11px; border: 1px solid #e5e9f0; border-radius: 8px; outline: none; color: var(--ink); font: inherit; font-size: 12px; resize: vertical; }
+.form-field textarea:focus { border-color: #887be8; box-shadow: 0 0 0 3px #887be81c; }
+.leave-request-list { display: grid; gap: 11px; padding: 0 21px 20px; }
+.leave-request-card { padding: 15px; border: 1px solid #edf0f5; border-radius: 10px; background: #fcfcfe; }
+.leave-request-card h3 { margin: 0 0 6px; color: #25304a; font-size: 13px; }
+.leave-request-card p { margin: 4px 0; color: #788198; font-size: 11px; line-height: 1.5; }
+.leave-request-actions { display: flex; gap: 7px; margin-top: 11px; }
+.leave-status-banner { display: inline-flex; margin-top: 8px; padding: 6px 9px; border-radius: 6px; font-size: 10px; font-weight: 700; }
+.leave-status-banner.pending { color: #765714; background: #fff7e6; }
+.leave-status-banner.approved { color: #176f52; background: #eaf8f1; }
+.leave-status-banner.rejected { color: #a4384a; background: #fff0f2; }
+.calendar-controls { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 13px; padding: 15px 20px; border-bottom: 1px solid #edf0f5; background: #fcfcfe; }
+.calendar-filters, .calendar-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 9px; }
+.calendar-controls .form-field { min-width: 150px; margin: 0; }
+.calendar-controls .form-field select, .calendar-controls .form-field input { height: 36px; }
+.calendar-table { min-width: 680px; }
+
+@media print {
+  body * { visibility: hidden !important; }
+  #calendarReport, #calendarReport * { visibility: visible !important; }
+  #calendarReport { position: absolute; top: 0; left: 0; width: 100%; border: 0; box-shadow: none; }
+  #calendarReport .calendar-controls { display: none !important; }
+  #calendarReport table { width: 100%; min-width: 0; border-collapse: collapse; }
+  #calendarReport th, #calendarReport td { border: 1px solid #999; color: #111; font-size: 10pt; }
+  #calendarReport th { background: #eee !important; }
+}
+
+@media (max-width: 560px) {
+  .leave-request-list { padding: 0 13px 15px; }
+  .calendar-controls { align-items: stretch; flex-direction: column; padding: 12px 13px; }
+  .calendar-filters, .calendar-actions { align-items: stretch; flex-direction: column; }
+  .calendar-controls .form-field { min-width: 0; }
+}

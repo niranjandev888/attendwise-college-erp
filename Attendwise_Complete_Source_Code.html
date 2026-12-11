@@ -1,0 +1,3142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Attendwise - Complete Source Code</title>
+<style>
+
+:root {
+  font-family: "Segoe UI", Arial, sans-serif;
+  color: #17213a;
+  background: #f2f4f8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; }
+.document-title { margin: 0 0 6px; font-size: 28px; }
+.document-subtitle { margin: 0 0 22px; color: #68738a; }
+.source-section {
+  margin: 0 0 22px;
+  border: 1px solid #dfe4ec;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+.file-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid #dfe4ec;
+  background: #f7f8fb;
+}
+.file-header h2 { margin: 0; font-size: 17px; }
+.file-header span { color: #747f94; font-size: 12px; }
+pre {
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  tab-size: 2;
+  color: #1f2937;
+  background: #fff;
+  font: 12px/1.55 Consolas, "Courier New", monospace;
+}
+code { font-family: inherit; }
+@page { size: A4; margin: 14mm; }
+@media print {
+  html, body { background: #fff; }
+  .document-title { font-size: 22px; }
+  .document-subtitle { font-size: 9pt; }
+  .source-section {
+    break-inside: auto;
+    margin: 0 0 8mm;
+    border: 0;
+    border-bottom: 1px solid #bbb;
+    border-radius: 0;
+  }
+  .file-header {
+    position: relative;
+    padding: 6px 0;
+    border-bottom: 1px solid #ddd;
+    background: #fff;
+    break-after: avoid;
+  }
+  .file-header h2 { font-size: 14pt; }
+  .file-header span { font-size: 9pt; }
+  pre {
+    padding: 8px 0;
+    font-size: 8.5pt;
+    line-height: 1.35;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+</style>
+</head>
+<body>
+<h1 class="document-title">Attendwise - Complete Source Code</h1>
+<p class="document-subtitle">Full source export containing AttendanceServer.java, index.html, style.css, and app.js</p>
+<section class="source-section"><header class="file-header"><h2>AttendanceServer.java</h2><span>1757 lines</span></header><pre><code>// ================= 1. IMPORTS AND APPLICATION CONFIGURATION =================
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.security.SecureRandom;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class AttendanceServer {
+    private static final int PORT = 8080;
+    private static final double CAMPUS_LAT = 28.8030;
+    private static final double CAMPUS_LNG = 79.0250;
+    private static final double MAX_RADIUS_METERS = 100.0;
+    // Set this to false before live college deployment to enforce the 100-meter GPS boundary.
+    private static final boolean BYPASS_GEO_FOR_LOCAL_TESTING = true;
+    private static final Path STUDENTS_FILE = Path.of(&quot;students.csv&quot;);
+    private static final Path TEACHERS_FILE = Path.of(&quot;teachers.csv&quot;);
+    private static final Path ATTENDANCE_FILE = Path.of(&quot;attendance_history.csv&quot;);
+    private static final Path TEACHER_ATTENDANCE_FILE = Path.of(&quot;teacher_attendance.csv&quot;);
+    private static final Path LEAVES_FILE = Path.of(&quot;leaves.csv&quot;);
+    private static final Path LEGACY_FILE = Path.of(&quot;data.csv&quot;);
+    private static final DateTimeFormatter LOGIN_TIME_FORMAT = DateTimeFormatter.ofPattern(&quot;HH:mm:ss&quot;);
+    private static final String[] BRANCHES = {
+        &quot;Computer Science and Engineering&quot;,
+        &quot;Electrical Engineering&quot;,
+        &quot;Electrical (I.C.)&quot;,
+        &quot;Electronics Engineering&quot;,
+        &quot;Industrial Control&quot;
+    };
+
+    private static final Map&lt;String, Student&gt; students = new LinkedHashMap&lt;&gt;();
+    private static final List&lt;Teacher&gt; teachers = new ArrayList&lt;&gt;();
+    private static final List&lt;TeacherAttendance&gt; teacherAttendance = new ArrayList&lt;&gt;();
+    private static final List&lt;LeaveApplication&gt; leaveApplications = new ArrayList&lt;&gt;();
+    private static final Map&lt;String, Session&gt; sessions = new ConcurrentHashMap&lt;&gt;();
+    private static final SecureRandom dailyCodeRandom = new SecureRandom();
+
+    // ================= 2. SERVER STARTUP AND API ROUTES =================
+    // Load CSV records before accepting browser requests.
+    public static void main(String[] args) throws IOException {
+        loadTeachers();
+        loadStudentsAndAttendance();
+        loadTeacherAttendance();
+        loadLeaves();
+
+        int serverPort = PORT;
+        if (args.length &gt; 0) {
+            serverPort = Integer.parseInt(args[0]);
+        }
+        HttpServer server = HttpServer.create(new InetSocketAddress(serverPort), 0);
+        server.createContext(&quot;/api/login&quot;, AttendanceServer::handleLogin);
+        server.createContext(&quot;/api/me&quot;, AttendanceServer::handleMe);
+        server.createContext(&quot;/api/logout&quot;, AttendanceServer::handleLogout);
+        server.createContext(&quot;/api/students&quot;, AttendanceServer::handleStudents);
+        server.createContext(&quot;/api/teachers&quot;, AttendanceServer::handleTeachers);
+        server.createContext(&quot;/api/attendance&quot;, AttendanceServer::handleAttendance);
+        server.createContext(&quot;/api/student-attendance&quot;, AttendanceServer::handleStudentAttendance);
+        server.createContext(&quot;/api/teacher-attendance&quot;, AttendanceServer::handleTeacherAttendance);
+        server.createContext(&quot;/api/teacher-checkin&quot;, AttendanceServer::handleTeacherCheckIn);
+        server.createContext(&quot;/api/leaves&quot;, AttendanceServer::handleLeaves);
+        server.createContext(&quot;/api/calendar&quot;, AttendanceServer::handleCalendar);
+        server.createContext(&quot;/&quot;, AttendanceServer::handleStaticFiles);
+        server.setExecutor(null);
+        server.start();
+        System.out.println(&quot;Attendwise College Attendance ERP running at http://localhost:&quot; + serverPort);
+        System.out.println(&quot;Student data: &quot; + STUDENTS_FILE.toAbsolutePath());
+        System.out.println(&quot;Teacher data: &quot; + TEACHERS_FILE.toAbsolutePath());
+        System.out.println(&quot;Attendance history: &quot; + ATTENDANCE_FILE.toAbsolutePath());
+        System.out.println(&quot;Teacher attendance: &quot; + TEACHER_ATTENDANCE_FILE.toAbsolutePath());
+        System.out.println(&quot;Leave applications: &quot; + LEAVES_FILE.toAbsolutePath());
+    }
+
+    // ================= 3. LOGIN AND SESSION VALIDATION =================
+    // Validate credentials for the selected account type and create a bearer session.
+    private static synchronized void handleLogin(HttpExchange exchange) throws IOException {
+        if (!&quot;/api/login&quot;.equals(exchange.getRequestURI().getPath())) {
+            sendJson(exchange, 404, errorJson(&quot;Not found&quot;));
+            return;
+        }
+        if (!&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;POST&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+
+        Map&lt;String, String&gt; fields;
+        try {
+            fields = readJsonFields(exchange);
+        } catch (IllegalArgumentException exception) {
+            sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+            return;
+        }
+
+        String role = cleanField(fields.get(&quot;role&quot;));
+        String name = cleanField(fields.get(&quot;name&quot;));
+        String password = fields.get(&quot;password&quot;);
+        String identifier = cleanField(fields.get(&quot;identifier&quot;));
+        Session session = null;
+
+        if (&quot;admin&quot;.equalsIgnoreCase(role)) {
+            if (name != null &amp;&amp; isAdminName(name) &amp;&amp; &quot;admin123&quot;.equals(password)) {
+                session = new Session(UUID.randomUUID().toString(), name, &quot;admin&quot;, name,
+                        &quot;&quot;, &quot;&quot;, &quot;&quot;, &quot;&quot;);
+            }
+        } else if (&quot;teacher&quot;.equalsIgnoreCase(role)) {
+            Teacher teacher = findTeacher(name);
+            if (teacher != null &amp;&amp; teacher.branchCode.equalsIgnoreCase(password == null ? &quot;&quot; : password.trim())) {
+                session = new Session(UUID.randomUUID().toString(), teacher.loginId, &quot;teacher&quot;,
+                        teacher.teacherName, teacher.branch, teacher.branchCode, teacher.loginId, &quot;&quot;);
+            }
+        } else if (&quot;student&quot;.equalsIgnoreCase(role)) {
+            Student student = findStudentByNameAndIdentifier(name, identifier);
+            if (student != null) {
+                session = new Session(UUID.randomUUID().toString(), student.rollNo, &quot;student&quot;,
+                        student.name, student.branch, &quot;&quot;, &quot;&quot;, student.enrollmentNo);
+            }
+        }
+
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Invalid name or credentials.&quot;));
+            return;
+        }
+        if (!&quot;admin&quot;.equals(session.role)) {
+            String locationError = campusLocationError(fields);
+            if (locationError != null) {
+                sendJson(exchange, 403, errorJson(locationError));
+                return;
+            }
+        }
+        if (&quot;teacher&quot;.equals(session.role)) {
+            Teacher teacher = findTeacher(session.loginId);
+            try {
+                TeacherAttendance record = recordTeacherAttendance(teacher);
+                session.dailyCode = record.dailyCode;
+            } catch (IOException exception) {
+                sendJson(exchange, 500, errorJson(&quot;Could not save teacher attendance.&quot;));
+                return;
+            }
+        }
+        sessions.put(session.token, session);
+        sendJson(exchange, 200, session.toLoginJson());
+    }
+
+    // Return the authenticated user&#x27;s profile to the browser.
+    private static void handleMe(HttpExchange exchange) throws IOException {
+        if (!&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        sendJson(exchange, 200, session.toJson());
+    }
+
+    // Revoke the current bearer session.
+    private static void handleLogout(HttpExchange exchange) throws IOException {
+        if (!&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;POST&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        sessions.remove(session.token);
+        sendJson(exchange, 200, &quot;{\&quot;ok\&quot;:true}&quot;);
+    }
+
+    // Find the session attached to a valid Authorization bearer header.
+    private static Session authenticatedSession(HttpExchange exchange) {
+        String authorization = exchange.getRequestHeaders().getFirst(&quot;Authorization&quot;);
+        if (authorization == null || !authorization.startsWith(&quot;Bearer &quot;)) {
+            return null;
+        }
+        return sessions.get(authorization.substring(&quot;Bearer &quot;.length()).trim());
+    }
+
+    // ================= 4. STUDENT DIRECTORY AND CRUD =================
+    // Return permitted students or create/remove a student with branch-level authorization.
+    private static synchronized void handleStudents(HttpExchange exchange) throws IOException {
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+
+        String method = exchange.getRequestMethod();
+        if (&quot;GET&quot;.equals(method)) {
+            List&lt;String&gt; result = new ArrayList&lt;&gt;();
+            String requestedBranch = queryParameter(exchange, &quot;branch&quot;);
+            if (&quot;student&quot;.equals(session.role)) {
+                Student student = students.get(session.username);
+                if (student == null) {
+                    sendJson(exchange, 404, errorJson(&quot;Student not found.&quot;));
+                    return;
+                }
+                result.add(student.toJson());
+            } else {
+                if (&quot;teacher&quot;.equals(session.role) &amp;&amp; requestedBranch != null
+                        &amp;&amp; !session.branch.equals(requestedBranch)) {
+                    sendJson(exchange, 403, errorJson(&quot;Teachers can view only their assigned branch.&quot;));
+                    return;
+                }
+                String branchFilter = &quot;teacher&quot;.equals(session.role) ? session.branch : requestedBranch;
+                for (Student student : students.values()) {
+                    if (branchFilter == null || student.branch.equals(branchFilter)) {
+                        result.add(student.toJson());
+                    }
+                }
+            }
+            sendJson(exchange, 200, &quot;[&quot; + String.join(&quot;,&quot;, result) + &quot;]&quot;);
+            return;
+        }
+
+        if (&quot;POST&quot;.equals(method)) {
+            if (!canManageStudents(session)) {
+                sendJson(exchange, 403, errorJson(&quot;Only administrators and branch teachers can add students.&quot;));
+                return;
+            }
+            Map&lt;String, String&gt; fields;
+            try {
+                fields = readJsonFields(exchange);
+            } catch (IllegalArgumentException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+                return;
+            }
+            String rollNo = normalizeIdentifier(fields.get(&quot;rollNo&quot;));
+            String enrollmentNo = normalizeIdentifier(fields.get(&quot;enrollmentNo&quot;));
+            String name = cleanField(fields.get(&quot;name&quot;));
+            String branch = normalizeBranch(fields.get(&quot;branch&quot;));
+            if (rollNo == null || enrollmentNo == null || name == null || branch == null) {
+                sendJson(exchange, 400, errorJson(&quot;Name, roll number, enrollment number, and a valid branch are required.&quot;));
+                return;
+            }
+            if (&quot;teacher&quot;.equals(session.role) &amp;&amp; !session.branch.equals(branch)) {
+                sendJson(exchange, 403, errorJson(&quot;Teachers can add students only to their assigned branch.&quot;));
+                return;
+            }
+            if (hasStudentIdentifier(rollNo, enrollmentNo)) {
+                sendJson(exchange, 409, errorJson(&quot;That roll number or enrollment number already exists.&quot;));
+                return;
+            }
+
+            Student student = new Student(rollNo, enrollmentNo, name, branch);
+            students.put(rollNo, student);
+            try {
+                saveAllData();
+            } catch (IOException exception) {
+                students.remove(rollNo);
+                sendJson(exchange, 500, errorJson(&quot;Could not save student data.&quot;));
+                return;
+            }
+            sendJson(exchange, 201, student.toJson());
+            return;
+        }
+
+        if (&quot;DELETE&quot;.equals(method)) {
+            if (!canManageStudents(session)) {
+                sendJson(exchange, 403, errorJson(&quot;Only administrators and branch teachers can remove students.&quot;));
+                return;
+            }
+            String rollNo = normalizeIdentifier(queryParameter(exchange, &quot;rollNo&quot;));
+            Student removed = rollNo == null ? null : students.get(rollNo);
+            if (removed == null) {
+                sendJson(exchange, 404, errorJson(&quot;Student not found.&quot;));
+                return;
+            }
+            if (&quot;teacher&quot;.equals(session.role) &amp;&amp; !session.branch.equals(removed.branch)) {
+                sendJson(exchange, 403, errorJson(&quot;Teachers can remove students only from their assigned branch.&quot;));
+                return;
+            }
+            students.remove(rollNo);
+            try {
+                saveAllData();
+            } catch (IOException exception) {
+                students.put(rollNo, removed);
+                sendJson(exchange, 500, errorJson(&quot;Could not save student changes.&quot;));
+                return;
+            }
+            sendJson(exchange, 200, &quot;{\&quot;ok\&quot;:true}&quot;);
+            return;
+        }
+
+        exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET, POST, DELETE&quot;);
+        sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+    }
+
+    // Check whether the session may add or remove a student.
+    private static boolean canManageStudents(Session session) {
+        return &quot;admin&quot;.equals(session.role) || &quot;teacher&quot;.equals(session.role);
+    }
+
+    // ================= 5. TEACHER DIRECTORY AND ATTENDANCE =================
+    // Return the complete teacher directory to admins and only the assigned teacher to teachers.
+    private static void handleTeachers(HttpExchange exchange) throws IOException {
+        if (!&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        String requestedBranch = queryParameter(exchange, &quot;branch&quot;);
+        if ((&quot;teacher&quot;.equals(session.role) || &quot;student&quot;.equals(session.role))
+                &amp;&amp; requestedBranch != null
+                &amp;&amp; !session.branch.equals(requestedBranch)) {
+            sendJson(exchange, 403, errorJson(&quot;You can view only your assigned branch.&quot;));
+            return;
+        }
+        String branchFilter = &quot;teacher&quot;.equals(session.role) || &quot;student&quot;.equals(session.role)
+                ? session.branch : requestedBranch;
+        List&lt;String&gt; result = new ArrayList&lt;&gt;();
+        for (Teacher teacher : teachers) {
+            if (branchFilter == null || teacher.branch.equals(branchFilter)) {
+                result.add(teacher.toJson());
+            }
+        }
+        sendJson(exchange, 200, &quot;[&quot; + String.join(&quot;,&quot;, result) + &quot;]&quot;);
+    }
+
+    // Read attendance records or let staff record attendance for their authorized students.
+    private static synchronized void handleAttendance(HttpExchange exchange) throws IOException {
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        if (&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            List&lt;String&gt; records = new ArrayList&lt;&gt;();
+            String today = LocalDate.now().toString();
+            for (Student student : students.values()) {
+                boolean canView = &quot;admin&quot;.equals(session.role)
+                        || (&quot;teacher&quot;.equals(session.role) &amp;&amp; session.branch.equals(student.branch))
+                        || (&quot;student&quot;.equals(session.role) &amp;&amp; session.username.equals(student.rollNo));
+                Boolean present = student.attendance.get(today);
+                if (canView &amp;&amp; present != null) {
+                    records.add(&quot;{\&quot;rollNo\&quot;:&quot; + jsonString(student.rollNo)
+                            + &quot;,\&quot;status\&quot;:&quot; + jsonString(present ? &quot;present&quot; : &quot;absent&quot;) + &quot;}&quot;);
+                }
+            }
+            sendJson(exchange, 200, &quot;{\&quot;date\&quot;:&quot; + jsonString(today) + &quot;,\&quot;records\&quot;:[&quot;
+                    + String.join(&quot;,&quot;, records) + &quot;]}&quot;);
+            return;
+        }
+
+        if (&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            if (!canManageStudents(session)) {
+                sendJson(exchange, 403, errorJson(&quot;Only administrators and branch teachers can mark attendance.&quot;));
+                return;
+            }
+            Map&lt;String, String&gt; fields;
+            try {
+                fields = readJsonFields(exchange);
+            } catch (IllegalArgumentException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+                return;
+            }
+            if (&quot;teacher&quot;.equals(session.role)) {
+                String locationError = campusLocationError(fields);
+                if (locationError != null) {
+                    sendJson(exchange, 403, errorJson(locationError));
+                    return;
+                }
+            }
+            String rollNo = normalizeIdentifier(fields.get(&quot;rollNo&quot;));
+            String status = fields.get(&quot;status&quot;);
+            if (rollNo == null || status == null
+                    || !(&quot;present&quot;.equalsIgnoreCase(status) || &quot;absent&quot;.equalsIgnoreCase(status))) {
+                sendJson(exchange, 400, errorJson(&quot;A valid roll number and present/absent status are required.&quot;));
+                return;
+            }
+            Student student = students.get(rollNo);
+            if (student == null) {
+                sendJson(exchange, 404, errorJson(&quot;Student not found.&quot;));
+                return;
+            }
+            if (&quot;teacher&quot;.equals(session.role) &amp;&amp; !session.branch.equals(student.branch)) {
+                sendJson(exchange, 403, errorJson(&quot;Teachers can mark attendance only for their assigned branch.&quot;));
+                return;
+            }
+
+            String today = LocalDate.now().toString();
+            Boolean previous = student.attendance.put(today, &quot;present&quot;.equalsIgnoreCase(status));
+            try {
+                saveAllData();
+            } catch (IOException exception) {
+                if (previous == null) {
+                    student.attendance.remove(today);
+                } else {
+                    student.attendance.put(today, previous);
+                }
+                sendJson(exchange, 500, errorJson(&quot;Could not save attendance data.&quot;));
+                return;
+            }
+            sendJson(exchange, 200, &quot;{\&quot;rollNo\&quot;:&quot; + jsonString(rollNo)
+                    + &quot;,\&quot;date\&quot;:&quot; + jsonString(today)
+                    + &quot;,\&quot;status\&quot;:&quot; + jsonString(&quot;present&quot;.equalsIgnoreCase(status) ? &quot;present&quot; : &quot;absent&quot;) + &quot;}&quot;);
+            return;
+        }
+
+        exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET, POST&quot;);
+        sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+    }
+
+    // Let students mark their own attendance with today&#x27;s branch code and a campus location check.
+    private static synchronized void handleStudentAttendance(HttpExchange exchange) throws IOException {
+        if (!&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;POST&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        if (!&quot;student&quot;.equals(session.role)) {
+            sendJson(exchange, 403, errorJson(&quot;Only students can submit self-attendance.&quot;));
+            return;
+        }
+
+        Map&lt;String, String&gt; fields;
+        try {
+            fields = readJsonFields(exchange);
+        } catch (IllegalArgumentException exception) {
+            sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+            return;
+        }
+        String locationError = campusLocationError(fields);
+        if (locationError != null) {
+            sendJson(exchange, 403, errorJson(locationError));
+            return;
+        }
+
+        String dailyCode = cleanField(fields.get(&quot;dailyCode&quot;));
+        Student student = students.get(session.username);
+        if (student == null) {
+            sendJson(exchange, 404, errorJson(&quot;Student not found.&quot;));
+            return;
+        }
+        String today = LocalDate.now().toString();
+        if (student.attendance.containsKey(today)) {
+            sendJson(exchange, 409, errorJson(&quot;Attendance has already been marked for today.&quot;));
+            return;
+        }
+        if (!isValidBranchCode(student.branch, today, dailyCode)) {
+            sendJson(exchange, 401, errorJson(&quot;Invalid daily branch code. Ask your assigned teacher for today&#x27;s code.&quot;));
+            return;
+        }
+
+        student.attendance.put(today, true);
+        try {
+            saveAllData();
+        } catch (IOException exception) {
+            student.attendance.remove(today);
+            sendJson(exchange, 500, errorJson(&quot;Could not save student attendance.&quot;));
+            return;
+        }
+        sendJson(exchange, 200, &quot;{\&quot;ok\&quot;:true,\&quot;rollNo\&quot;:&quot; + jsonString(student.rollNo)
+                + &quot;,\&quot;date\&quot;:&quot; + jsonString(today) + &quot;,\&quot;status\&quot;:\&quot;present\&quot;}&quot;);
+    }
+
+    // Return teacher check-in dates and times to staff, without exposing branch codes to the directory.
+    private static synchronized void handleTeacherAttendance(HttpExchange exchange) throws IOException {
+        if (!&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        if (!&quot;admin&quot;.equals(session.role) &amp;&amp; !&quot;teacher&quot;.equals(session.role)) {
+            sendJson(exchange, 403, errorJson(&quot;Only staff can view teacher attendance.&quot;));
+            return;
+        }
+
+        List&lt;String&gt; result = new ArrayList&lt;&gt;();
+        for (TeacherAttendance record : teacherAttendance) {
+            if (&quot;admin&quot;.equals(session.role) || session.loginId.equals(record.teacherLoginId)) {
+                result.add(record.toJson(false));
+            }
+        }
+        sendJson(exchange, 200, &quot;[&quot; + String.join(&quot;,&quot;, result) + &quot;]&quot;);
+    }
+
+    // Refresh a teacher&#x27;s daily check-in and branch code after a session is resumed.
+    private static synchronized void handleTeacherCheckIn(HttpExchange exchange) throws IOException {
+        if (!&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;POST&quot;);
+            sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+            return;
+        }
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        if (!&quot;teacher&quot;.equals(session.role)) {
+            sendJson(exchange, 403, errorJson(&quot;Only teachers can check in here.&quot;));
+            return;
+        }
+
+        Map&lt;String, String&gt; fields;
+        try {
+            fields = readJsonFields(exchange);
+        } catch (IllegalArgumentException exception) {
+            sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+            return;
+        }
+        String locationError = campusLocationError(fields);
+        if (locationError != null) {
+            sendJson(exchange, 403, errorJson(locationError));
+            return;
+        }
+
+        Teacher teacher = findTeacher(session.loginId);
+        try {
+            TeacherAttendance record = recordTeacherAttendance(teacher);
+            session.dailyCode = record.dailyCode;
+            sendJson(exchange, 200, record.toJson(true));
+        } catch (IOException exception) {
+            sendJson(exchange, 500, errorJson(&quot;Could not save teacher attendance.&quot;));
+        }
+    }
+
+    // Let students submit leave requests and let only their branch teacher review them.
+    private static synchronized void handleLeaves(HttpExchange exchange) throws IOException {
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+
+        if (&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            if (!&quot;student&quot;.equals(session.role) &amp;&amp; !&quot;teacher&quot;.equals(session.role)) {
+                sendJson(exchange, 403, errorJson(&quot;Leave applications are available only to students and branch teachers.&quot;));
+                return;
+            }
+            List&lt;String&gt; result = new ArrayList&lt;&gt;();
+            for (LeaveApplication application : leaveApplications) {
+                boolean canView = &quot;student&quot;.equals(session.role)
+                        ? session.username.equals(application.rollNo)
+                        : session.branch.equals(application.branch);
+                if (canView) {
+                    result.add(application.toJson());
+                }
+            }
+            sendJson(exchange, 200, &quot;[&quot; + String.join(&quot;,&quot;, result) + &quot;]&quot;);
+            return;
+        }
+
+        if (&quot;POST&quot;.equals(exchange.getRequestMethod())) {
+            if (!&quot;student&quot;.equals(session.role)) {
+                sendJson(exchange, 403, errorJson(&quot;Only students can submit leave applications.&quot;));
+                return;
+            }
+            Map&lt;String, String&gt; fields;
+            try {
+                fields = readJsonFields(exchange);
+            } catch (IllegalArgumentException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+                return;
+            }
+            String fromValue = cleanField(fields.get(&quot;fromDate&quot;));
+            String toValue = cleanField(fields.get(&quot;toDate&quot;));
+            String reason = cleanReason(fields.get(&quot;reason&quot;));
+            LocalDate fromDate;
+            LocalDate toDate;
+            try {
+                fromDate = fromValue == null ? null : LocalDate.parse(fromValue);
+                toDate = toValue == null ? null : LocalDate.parse(toValue);
+            } catch (java.time.format.DateTimeParseException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Enter valid leave start and end dates.&quot;));
+                return;
+            }
+            if (fromDate == null || toDate == null || reason == null) {
+                sendJson(exchange, 400, errorJson(&quot;Leave dates and a reason are required.&quot;));
+                return;
+            }
+            if (toDate.isBefore(fromDate)) {
+                sendJson(exchange, 400, errorJson(&quot;The leave end date cannot be before the start date.&quot;));
+                return;
+            }
+            Student student = students.get(session.username);
+            if (student == null) {
+                sendJson(exchange, 404, errorJson(&quot;Student profile could not be found.&quot;));
+                return;
+            }
+
+            LeaveApplication application = new LeaveApplication(UUID.randomUUID().toString(),
+                    student.rollNo, student.name, student.enrollmentNo, student.branch,
+                    fromDate.toString(), toDate.toString(), reason, &quot;Pending&quot;,
+                    LocalDateTime.now().toString(), &quot;&quot;);
+            leaveApplications.add(application);
+            try {
+                saveLeaves();
+            } catch (IOException exception) {
+                leaveApplications.remove(application);
+                sendJson(exchange, 500, errorJson(&quot;Could not save the leave application.&quot;));
+                return;
+            }
+            sendJson(exchange, 201, application.toJson());
+            return;
+        }
+
+        if (&quot;PUT&quot;.equals(exchange.getRequestMethod())) {
+            if (!&quot;teacher&quot;.equals(session.role)) {
+                sendJson(exchange, 403, errorJson(&quot;Only the student&#x27;s branch teacher can review a leave application.&quot;));
+                return;
+            }
+            String leaveId = queryParameter(exchange, &quot;leaveId&quot;);
+            Map&lt;String, String&gt; fields;
+            try {
+                fields = readJsonFields(exchange);
+            } catch (IllegalArgumentException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Invalid JSON request&quot;));
+                return;
+            }
+            String decision = cleanField(fields.get(&quot;status&quot;));
+            if (!&quot;Approved&quot;.equals(decision) &amp;&amp; !&quot;Rejected&quot;.equals(decision)) {
+                sendJson(exchange, 400, errorJson(&quot;Choose Approved or Rejected.&quot;));
+                return;
+            }
+            LeaveApplication application = findLeaveApplication(leaveId);
+            if (application == null) {
+                sendJson(exchange, 404, errorJson(&quot;Leave application not found.&quot;));
+                return;
+            }
+            if (!session.branch.equals(application.branch)) {
+                sendJson(exchange, 403, errorJson(&quot;You can review leave applications only for your assigned branch.&quot;));
+                return;
+            }
+            if (!&quot;Pending&quot;.equals(application.status)) {
+                sendJson(exchange, 409, errorJson(&quot;This leave application has already been reviewed.&quot;));
+                return;
+            }
+
+            String previousStatus = application.status;
+            String previousReviewedAt = application.reviewedAt;
+            application.status = decision;
+            application.reviewedAt = LocalDateTime.now().toString();
+            try {
+                saveLeaves();
+            } catch (IOException exception) {
+                application.status = previousStatus;
+                application.reviewedAt = previousReviewedAt;
+                sendJson(exchange, 500, errorJson(&quot;Could not save the leave decision.&quot;));
+                return;
+            }
+            sendJson(exchange, 200, application.toJson());
+            return;
+        }
+
+        exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET, POST, PUT&quot;);
+        sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+    }
+
+    // Find a leave request by its generated ID.
+    private static LeaveApplication findLeaveApplication(String leaveId) {
+        if (leaveId == null) {
+            return null;
+        }
+        for (LeaveApplication application : leaveApplications) {
+            if (application.leaveId.equals(leaveId)) {
+                return application;
+            }
+        }
+        return null;
+    }
+
+    // Return the admin&#x27;s attendance history using the selected branch and date filters.
+    private static synchronized void handleCalendar(HttpExchange exchange) throws IOException {
+        Session session = authenticatedSession(exchange);
+        if (session == null) {
+            sendJson(exchange, 401, errorJson(&quot;Please sign in to continue.&quot;));
+            return;
+        }
+        if (!&quot;admin&quot;.equals(session.role)) {
+            sendJson(exchange, 403, errorJson(&quot;Only administrators can view the attendance calendar.&quot;));
+            return;
+        }
+
+        if (&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            LocalDate today = LocalDate.now();
+            LocalDate oldestAllowedDate = today.minusMonths(6);
+            String fromValue = queryParameter(exchange, &quot;from&quot;);
+            String toValue = queryParameter(exchange, &quot;to&quot;);
+            String branchValue = queryParameter(exchange, &quot;branch&quot;);
+            LocalDate fromDate;
+            LocalDate toDate;
+            try {
+                fromDate = fromValue == null || fromValue.isBlank()
+                        ? oldestAllowedDate : LocalDate.parse(fromValue);
+                toDate = toValue == null || toValue.isBlank()
+                        ? today : LocalDate.parse(toValue);
+            } catch (java.time.format.DateTimeParseException exception) {
+                sendJson(exchange, 400, errorJson(&quot;Enter valid calendar start and end dates.&quot;));
+                return;
+            }
+            if (fromDate.isBefore(oldestAllowedDate) || toDate.isAfter(today) || toDate.isBefore(fromDate)) {
+                sendJson(exchange, 400, errorJson(&quot;Calendar filters must stay within the last six months.&quot;));
+                return;
+            }
+            String branchFilter = null;
+            if (branchValue != null &amp;&amp; !branchValue.isBlank()) {
+                branchFilter = normalizeBranch(branchValue);
+                if (branchFilter == null) {
+                    sendJson(exchange, 400, errorJson(&quot;Choose a valid college branch.&quot;));
+                    return;
+                }
+            }
+
+            List&lt;CalendarEntry&gt; entries = new ArrayList&lt;&gt;();
+            for (Student student : students.values()) {
+                if (branchFilter == null || branchFilter.equals(student.branch)) {
+                    for (Map.Entry&lt;String, Boolean&gt; attendanceRecord : student.attendance.entrySet()) {
+                        LocalDate attendanceDate = LocalDate.parse(attendanceRecord.getKey());
+                        if (!attendanceDate.isBefore(fromDate) &amp;&amp; !attendanceDate.isAfter(toDate)) {
+                            entries.add(new CalendarEntry(student, attendanceDate.toString(),
+                                    attendanceRecord.getValue() ? &quot;present&quot; : &quot;absent&quot;));
+                        }
+                    }
+                }
+            }
+            entries.sort((first, second) -&gt; second.date.compareTo(first.date));
+            List&lt;String&gt; result = new ArrayList&lt;&gt;();
+            for (CalendarEntry entry : entries) {
+                result.add(entry.toJson());
+            }
+            sendJson(exchange, 200, &quot;{\&quot;fromDate\&quot;:&quot; + jsonString(fromDate.toString())
+                    + &quot;,\&quot;toDate\&quot;:&quot; + jsonString(toDate.toString())
+                    + &quot;,\&quot;records\&quot;:[&quot; + String.join(&quot;,&quot;, result) + &quot;]}&quot;);
+            return;
+        }
+
+        if (&quot;DELETE&quot;.equals(exchange.getRequestMethod())) {
+            LocalDate cutoffDate = LocalDate.now().minusMonths(6);
+            Map&lt;Student, Map&lt;String, Boolean&gt;&gt; studentHistoryBackup = new LinkedHashMap&lt;&gt;();
+            List&lt;TeacherAttendance&gt; teacherHistoryBackup = new ArrayList&lt;&gt;(teacherAttendance);
+            int deletedStudentRecords = 0;
+            int deletedTeacherRecords = 0;
+            for (Student student : students.values()) {
+                studentHistoryBackup.put(student, new LinkedHashMap&lt;&gt;(student.attendance));
+                Iterator&lt;Map.Entry&lt;String, Boolean&gt;&gt; records = student.attendance.entrySet().iterator();
+                while (records.hasNext()) {
+                    Map.Entry&lt;String, Boolean&gt; record = records.next();
+                    if (LocalDate.parse(record.getKey()).isBefore(cutoffDate)) {
+                        records.remove();
+                        deletedStudentRecords++;
+                    }
+                }
+            }
+            Iterator&lt;TeacherAttendance&gt; teacherRecords = teacherAttendance.iterator();
+            while (teacherRecords.hasNext()) {
+                TeacherAttendance record = teacherRecords.next();
+                if (LocalDate.parse(record.attendanceDate).isBefore(cutoffDate)) {
+                    teacherRecords.remove();
+                    deletedTeacherRecords++;
+                }
+            }
+            try {
+                saveAllData();
+                saveTeacherAttendance();
+            } catch (IOException exception) {
+                for (Map.Entry&lt;Student, Map&lt;String, Boolean&gt;&gt; backup : studentHistoryBackup.entrySet()) {
+                    backup.getKey().attendance.clear();
+                    backup.getKey().attendance.putAll(backup.getValue());
+                }
+                teacherAttendance.clear();
+                teacherAttendance.addAll(teacherHistoryBackup);
+                sendJson(exchange, 500, errorJson(&quot;Could not save attendance cleanup.&quot;));
+                return;
+            }
+            sendJson(exchange, 200, &quot;{\&quot;cutoffDate\&quot;:&quot; + jsonString(cutoffDate.toString())
+                    + &quot;,\&quot;deletedStudentRecords\&quot;:&quot; + deletedStudentRecords
+                    + &quot;,\&quot;deletedTeacherRecords\&quot;:&quot; + deletedTeacherRecords + &quot;}&quot;);
+            return;
+        }
+
+        exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET, DELETE&quot;);
+        sendJson(exchange, 405, errorJson(&quot;Method not allowed&quot;));
+    }
+
+    // ================= 6. CSV LOAD, MIGRATION, AND PERSISTENCE =================
+    // Load teacher profiles or create the five initial branch assignments.
+    private static void loadTeachers() throws IOException {
+        if (!Files.exists(TEACHERS_FILE) || Files.size(TEACHERS_FILE) == 0) {
+            addDefaultTeachers();
+            saveTeachers();
+            return;
+        }
+        List&lt;String&gt; lines = Files.readAllLines(TEACHERS_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 4) {
+                throw new IOException(&quot;Invalid teachers.csv row at line &quot; + (lineNumber + 1));
+            }
+            Teacher teacher = new Teacher(cleanField(columns.get(0)), cleanField(columns.get(1)),
+                    cleanField(columns.get(2)), normalizeBranch(columns.get(3)));
+            if (teacher.teacherName == null || teacher.loginId == null || teacher.branchCode == null || teacher.branch == null) {
+                throw new IOException(&quot;Invalid teacher record at line &quot; + (lineNumber + 1));
+            }
+            teachers.add(teacher);
+        }
+        if (teachers.isEmpty()) {
+            addDefaultTeachers();
+            saveTeachers();
+        }
+    }
+
+    // Load the new separated CSV files, migrating the previous data.csv format when needed.
+    private static void loadStudentsAndAttendance() throws IOException {
+        boolean studentsFileExists = Files.exists(STUDENTS_FILE) &amp;&amp; Files.size(STUDENTS_FILE) &gt; 0;
+        boolean historyFileExists = Files.exists(ATTENDANCE_FILE) &amp;&amp; Files.size(ATTENDANCE_FILE) &gt; 0;
+
+        if (studentsFileExists) {
+            loadStudentsFile();
+        } else if (Files.exists(LEGACY_FILE) &amp;&amp; Files.size(LEGACY_FILE) &gt; 0) {
+            loadLegacyData();
+        } else {
+            addDefaultStudents();
+        }
+
+        if (historyFileExists) {
+            loadAttendanceFile();
+        }
+        saveAllData();
+    }
+
+    // Read the new student identity file.
+    private static void loadStudentsFile() throws IOException {
+        List&lt;String&gt; lines = Files.readAllLines(STUDENTS_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 4) {
+                throw new IOException(&quot;Invalid students.csv row at line &quot; + (lineNumber + 1));
+            }
+            String rollNo = normalizeIdentifier(columns.get(0));
+            String enrollmentNo = normalizeIdentifier(columns.get(1));
+            String name = cleanField(columns.get(2));
+            String branch = normalizeBranch(columns.get(3));
+            if (rollNo == null || enrollmentNo == null || name == null || branch == null) {
+                throw new IOException(&quot;Invalid student record at line &quot; + (lineNumber + 1));
+            }
+            if (students.containsKey(rollNo)) {
+                throw new IOException(&quot;Duplicate student roll number at line &quot; + (lineNumber + 1));
+            }
+            students.put(rollNo, new Student(rollNo, enrollmentNo, name, branch));
+        }
+    }
+
+    // Convert the former combined roster-and-attendance CSV into the separated data model.
+    private static void loadLegacyData() throws IOException {
+        List&lt;String&gt; lines = Files.readAllLines(LEGACY_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 5) {
+                throw new IOException(&quot;Invalid data.csv row at line &quot; + (lineNumber + 1));
+            }
+            String rollNo = normalizeIdentifier(columns.get(0));
+            String name = cleanField(columns.get(1));
+            String branch = normalizeBranch(columns.get(2));
+            if (rollNo == null || name == null || branch == null) {
+                throw new IOException(&quot;Invalid legacy student record at line &quot; + (lineNumber + 1));
+            }
+            Student student = students.get(rollNo);
+            if (student == null) {
+                student = new Student(rollNo, &quot;ENR-&quot; + rollNo, name, branch);
+                students.put(rollNo, student);
+            }
+            if (!columns.get(3).isBlank()) {
+                String status = columns.get(4);
+                if (!&quot;present&quot;.equals(status) &amp;&amp; !&quot;absent&quot;.equals(status)) {
+                    throw new IOException(&quot;Invalid attendance status at line &quot; + (lineNumber + 1));
+                }
+                student.attendance.put(columns.get(3), &quot;present&quot;.equals(status));
+            }
+        }
+    }
+
+    // Load attendance history into the matching student records.
+    private static void loadAttendanceFile() throws IOException {
+        List&lt;String&gt; lines = Files.readAllLines(ATTENDANCE_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 3) {
+                throw new IOException(&quot;Invalid attendance_history.csv row at line &quot; + (lineNumber + 1));
+            }
+            String rollNo = normalizeIdentifier(columns.get(0));
+            String date = cleanField(columns.get(1));
+            String status = columns.get(2);
+            Student student = rollNo == null ? null : students.get(rollNo);
+            if (student == null || date == null || (!&quot;present&quot;.equals(status) &amp;&amp; !&quot;absent&quot;.equals(status))) {
+                throw new IOException(&quot;Invalid attendance record at line &quot; + (lineNumber + 1));
+            }
+            student.attendance.put(date, &quot;present&quot;.equals(status));
+        }
+    }
+
+    // Load persisted teacher check-ins, or create an empty check-in CSV on first startup.
+    private static void loadTeacherAttendance() throws IOException {
+        if (!Files.exists(TEACHER_ATTENDANCE_FILE) || Files.size(TEACHER_ATTENDANCE_FILE) == 0) {
+            saveTeacherAttendance();
+            return;
+        }
+        List&lt;String&gt; lines = Files.readAllLines(TEACHER_ATTENDANCE_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 6) {
+                throw new IOException(&quot;Invalid teacher_attendance.csv row at line &quot; + (lineNumber + 1));
+            }
+            TeacherAttendance record = new TeacherAttendance(
+                    cleanField(columns.get(0)),
+                    cleanField(columns.get(1)),
+                    normalizeBranch(columns.get(2)),
+                    cleanField(columns.get(3)),
+                    cleanField(columns.get(4)),
+                    cleanField(columns.get(5)));
+            if (record.teacherLoginId == null || record.teacherName == null || record.branch == null
+                    || record.attendanceDate == null || record.loginTime == null || record.dailyCode == null) {
+                throw new IOException(&quot;Invalid teacher attendance at line &quot; + (lineNumber + 1));
+            }
+            teacherAttendance.add(record);
+        }
+    }
+
+    // Load persisted student leave requests or create a new leave CSV.
+    private static void loadLeaves() throws IOException {
+        if (!Files.exists(LEAVES_FILE) || Files.size(LEAVES_FILE) == 0) {
+            saveLeaves();
+            return;
+        }
+        List&lt;String&gt; lines = Files.readAllLines(LEAVES_FILE, StandardCharsets.UTF_8);
+        for (int lineNumber = 1; lineNumber &lt; lines.size(); lineNumber++) {
+            List&lt;String&gt; columns = parseCsvLine(lines.get(lineNumber));
+            if (columns.size() != 11) {
+                throw new IOException(&quot;Invalid leaves.csv row at line &quot; + (lineNumber + 1));
+            }
+            LeaveApplication application = new LeaveApplication(
+                    cleanField(columns.get(0)),
+                    normalizeIdentifier(columns.get(1)),
+                    cleanField(columns.get(2)),
+                    normalizeIdentifier(columns.get(3)),
+                    normalizeBranch(columns.get(4)),
+                    cleanField(columns.get(5)),
+                    cleanField(columns.get(6)),
+                    cleanReason(columns.get(7)),
+                    cleanField(columns.get(8)),
+                    cleanField(columns.get(9)),
+                    columns.get(10).isBlank() ? &quot;&quot; : cleanField(columns.get(10)));
+            if (application.leaveId == null || application.rollNo == null || application.studentName == null
+                    || application.enrollmentNo == null || application.branch == null
+                    || application.fromDate == null || application.toDate == null || application.reason == null
+                    || application.status == null || application.submittedAt == null
+                    || !isValidLeaveStatus(application.status)) {
+                throw new IOException(&quot;Invalid leave application at line &quot; + (lineNumber + 1));
+            }
+            leaveApplications.add(application);
+        }
+    }
+
+    // Save student, teacher, and attendance data using temporary files before replacing CSVs.
+    private static void saveAllData() throws IOException {
+        writeCsvFile(STUDENTS_FILE, buildStudentRows());
+        writeCsvFile(ATTENDANCE_FILE, buildAttendanceRows());
+    }
+
+    // Save daily teacher check-ins and their current branch codes.
+    private static void saveTeacherAttendance() throws IOException {
+        List&lt;String&gt; lines = new ArrayList&lt;&gt;();
+        lines.add(&quot;teacherLoginId,teacherName,branch,date,loginTime,dailyCode&quot;);
+        for (TeacherAttendance record : teacherAttendance) {
+            lines.add(csvRow(record.teacherLoginId, record.teacherName, record.branch,
+                    record.attendanceDate, record.loginTime, record.dailyCode));
+        }
+        writeCsvFile(TEACHER_ATTENDANCE_FILE, lines);
+    }
+
+    // Save submitted leave requests and teacher decisions immediately to CSV.
+    private static void saveLeaves() throws IOException {
+        List&lt;String&gt; lines = new ArrayList&lt;&gt;();
+        lines.add(&quot;leaveId,rollNo,studentName,enrollmentNo,branch,fromDate,toDate,reason,status,submittedAt,reviewedAt&quot;);
+        for (LeaveApplication application : leaveApplications) {
+            lines.add(csvRow(application.leaveId, application.rollNo, application.studentName,
+                    application.enrollmentNo, application.branch, application.fromDate, application.toDate,
+                    application.reason, application.status, application.submittedAt, application.reviewedAt));
+        }
+        writeCsvFile(LEAVES_FILE, lines);
+    }
+
+    // Save the current teacher directory.
+    private static void saveTeachers() throws IOException {
+        List&lt;String&gt; lines = new ArrayList&lt;&gt;();
+        lines.add(&quot;teacherName,loginId,branchCode,branch&quot;);
+        for (Teacher teacher : teachers) {
+            lines.add(csvRow(teacher.teacherName, teacher.loginId, teacher.branchCode, teacher.branch));
+        }
+        writeCsvFile(TEACHERS_FILE, lines);
+    }
+
+    // Build student rows without attendance columns.
+    private static List&lt;String&gt; buildStudentRows() {
+        List&lt;String&gt; lines = new ArrayList&lt;&gt;();
+        lines.add(&quot;rollNo,enrollmentNo,name,branch&quot;);
+        for (Student student : students.values()) {
+            lines.add(csvRow(student.rollNo, student.enrollmentNo, student.name, student.branch));
+        }
+        return lines;
+    }
+
+    // Build a separate attendance record for every student and date.
+    private static List&lt;String&gt; buildAttendanceRows() {
+        List&lt;String&gt; lines = new ArrayList&lt;&gt;();
+        lines.add(&quot;rollNo,date,status&quot;);
+        for (Student student : students.values()) {
+            for (Map.Entry&lt;String, Boolean&gt; record : student.attendance.entrySet()) {
+                lines.add(csvRow(student.rollNo, record.getKey(), record.getValue() ? &quot;present&quot; : &quot;absent&quot;));
+            }
+        }
+        return lines;
+    }
+
+    // Replace a CSV file only after its full new contents have been written.
+    private static void writeCsvFile(Path file, List&lt;String&gt; lines) throws IOException {
+        Path temporaryFile = Path.of(file.toString() + &quot;.tmp&quot;);
+        Files.write(temporaryFile, lines, StandardCharsets.UTF_8);
+        try {
+            Files.move(temporaryFile, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException exception) {
+            Files.move(temporaryFile, file, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    // Provide five usable sample profiles when no teacher CSV exists.
+    private static void addDefaultTeachers() {
+        teachers.add(new Teacher(&quot;Asha Sharma&quot;, &quot;teacher.cse&quot;, &quot;CSE355&quot;, BRANCHES[0]));
+        teachers.add(new Teacher(&quot;Ravi Kumar&quot;, &quot;teacher.el&quot;, &quot;EL356&quot;, BRANCHES[1]));
+        teachers.add(new Teacher(&quot;Meena Patel&quot;, &quot;teacher.elic&quot;, &quot;ELIC357&quot;, BRANCHES[2]));
+        teachers.add(new Teacher(&quot;Arjun Rao&quot;, &quot;teacher.ee&quot;, &quot;EE358&quot;, BRANCHES[3]));
+        teachers.add(new Teacher(&quot;Sara Khan&quot;, &quot;teacher.ic&quot;, &quot;IC359&quot;, BRANCHES[4]));
+    }
+
+    // Seed one student in each branch so every branch page has a working example.
+    private static void addDefaultStudents() {
+        students.put(&quot;DCS001&quot;, new Student(&quot;DCS001&quot;, &quot;ENR-DCS001&quot;, &quot;Niranjan&quot;, BRANCHES[0]));
+        students.put(&quot;CSE002&quot;, new Student(&quot;CSE002&quot;, &quot;ENR-CSE002&quot;, &quot;Sana Verma&quot;, BRANCHES[0]));
+        students.put(&quot;CSE003&quot;, new Student(&quot;CSE003&quot;, &quot;ENR-CSE003&quot;, &quot;Rohan Mehta&quot;, BRANCHES[0]));
+        students.put(&quot;CSE004&quot;, new Student(&quot;CSE004&quot;, &quot;ENR-CSE004&quot;, &quot;Ira Kapoor&quot;, BRANCHES[0]));
+        students.put(&quot;CSE005&quot;, new Student(&quot;CSE005&quot;, &quot;ENR-CSE005&quot;, &quot;Dev Malhotra&quot;, BRANCHES[0]));
+        students.put(&quot;EL001&quot;, new Student(&quot;EL001&quot;, &quot;ENR-EL001&quot;, &quot;Diya Patel&quot;, BRANCHES[1]));
+        students.put(&quot;EL002&quot;, new Student(&quot;EL002&quot;, &quot;ENR-EL002&quot;, &quot;Ravi Kumar&quot;, BRANCHES[1]));
+        students.put(&quot;EL003&quot;, new Student(&quot;EL003&quot;, &quot;ENR-EL003&quot;, &quot;Meera Joshi&quot;, BRANCHES[1]));
+        students.put(&quot;EL004&quot;, new Student(&quot;EL004&quot;, &quot;ENR-EL004&quot;, &quot;Karan Singh&quot;, BRANCHES[1]));
+        students.put(&quot;EL005&quot;, new Student(&quot;EL005&quot;, &quot;ENR-EL005&quot;, &quot;Nisha Rao&quot;, BRANCHES[1]));
+        students.put(&quot;ELIC001&quot;, new Student(&quot;ELIC001&quot;, &quot;ENR-ELIC001&quot;, &quot;Kabir Mehta&quot;, BRANCHES[2]));
+        students.put(&quot;ELIC002&quot;, new Student(&quot;ELIC002&quot;, &quot;ENR-ELIC002&quot;, &quot;Anika Joshi&quot;, BRANCHES[2]));
+        students.put(&quot;ELIC003&quot;, new Student(&quot;ELIC003&quot;, &quot;ENR-ELIC003&quot;, &quot;Varun Das&quot;, BRANCHES[2]));
+        students.put(&quot;ELIC004&quot;, new Student(&quot;ELIC004&quot;, &quot;ENR-ELIC004&quot;, &quot;Pooja Nair&quot;, BRANCHES[2]));
+        students.put(&quot;ELIC005&quot;, new Student(&quot;ELIC005&quot;, &quot;ENR-ELIC005&quot;, &quot;Aditya Kapoor&quot;, BRANCHES[2]));
+        students.put(&quot;EE001&quot;, new Student(&quot;EE001&quot;, &quot;ENR-EE001&quot;, &quot;Anaya Rao&quot;, BRANCHES[3]));
+        students.put(&quot;EE002&quot;, new Student(&quot;EE002&quot;, &quot;ENR-EE002&quot;, &quot;Esha Menon&quot;, BRANCHES[3]));
+        students.put(&quot;EE003&quot;, new Student(&quot;EE003&quot;, &quot;ENR-EE003&quot;, &quot;Dev Shah&quot;, BRANCHES[3]));
+        students.put(&quot;EE004&quot;, new Student(&quot;EE004&quot;, &quot;ENR-EE004&quot;, &quot;Nisha Paul&quot;, BRANCHES[3]));
+        students.put(&quot;EE005&quot;, new Student(&quot;EE005&quot;, &quot;ENR-EE005&quot;, &quot;Yash Bhat&quot;, BRANCHES[3]));
+        students.put(&quot;IC001&quot;, new Student(&quot;IC001&quot;, &quot;ENR-IC001&quot;, &quot;Ishaan Khan&quot;, BRANCHES[4]));
+        students.put(&quot;IC002&quot;, new Student(&quot;IC002&quot;, &quot;ENR-IC002&quot;, &quot;Aman Roy&quot;, BRANCHES[4]));
+        students.put(&quot;IC003&quot;, new Student(&quot;IC003&quot;, &quot;ENR-IC003&quot;, &quot;Tara Bose&quot;, BRANCHES[4]));
+        students.put(&quot;IC004&quot;, new Student(&quot;IC004&quot;, &quot;ENR-IC004&quot;, &quot;Vivek Reddy&quot;, BRANCHES[4]));
+        students.put(&quot;IC005&quot;, new Student(&quot;IC005&quot;, &quot;ENR-IC005&quot;, &quot;Simran Kaur&quot;, BRANCHES[4]));
+    }
+
+    // ================= 7. BRANCH, IDENTITY, AND CSV HELPERS =================
+    // Match a supported branch name while migrating earlier branch labels.
+    private static String normalizeBranch(String value) {
+        String cleaned = cleanField(value);
+        if (cleaned == null) {
+            return null;
+        }
+        String normalized = cleaned.toLowerCase(Locale.ROOT);
+        if (&quot;diploma cse&quot;.equals(normalized) || &quot;computer science and engineering&quot;.equals(normalized)
+                || &quot;computer science &amp; engineering&quot;.equals(normalized)) {
+            return BRANCHES[0];
+        }
+        if (&quot;diploma in electrical engineering&quot;.equals(normalized) || &quot;electrical engineering&quot;.equals(normalized)) {
+            return BRANCHES[1];
+        }
+        if (&quot;electrical (i.c.)&quot;.equals(normalized) || &quot;electrical ic&quot;.equals(normalized)) {
+            return BRANCHES[2];
+        }
+        if (&quot;electronics engineering&quot;.equals(normalized)) {
+            return BRANCHES[3];
+        }
+        if (&quot;industrial control&quot;.equals(normalized)) {
+            return BRANCHES[4];
+        }
+        return null;
+    }
+
+    // Match an administrator/principal display name.
+    private static boolean isAdminName(String name) {
+        return &quot;admin&quot;.equalsIgnoreCase(name.trim()) || &quot;principal&quot;.equalsIgnoreCase(name.trim())
+                || &quot;admin / principal&quot;.equalsIgnoreCase(name.trim());
+    }
+
+    // Find a teacher using their full name or login ID.
+    private static Teacher findTeacher(String name) {
+        if (name == null) {
+            return null;
+        }
+        for (Teacher teacher : teachers) {
+            if (teacher.teacherName.equalsIgnoreCase(name.trim()) || teacher.loginId.equalsIgnoreCase(name.trim())) {
+                return teacher;
+            }
+        }
+        return null;
+    }
+
+    // Require both student name and roll/enrollment number to match.
+    private static Student findStudentByNameAndIdentifier(String name, String identifier) {
+        if (name == null || identifier == null) {
+            return null;
+        }
+        String normalizedIdentifier = normalizeIdentifier(identifier);
+        if (normalizedIdentifier == null) {
+            return null;
+        }
+        for (Student student : students.values()) {
+            boolean nameMatches = student.name.equalsIgnoreCase(name.trim());
+            boolean identifierMatches = student.rollNo.equals(normalizedIdentifier)
+                    || student.enrollmentNo.equals(normalizedIdentifier);
+            if (nameMatches &amp;&amp; identifierMatches) {
+                return student;
+            }
+        }
+        return null;
+    }
+
+    // Reject duplicate roll or enrollment numbers regardless of letter case.
+    private static boolean hasStudentIdentifier(String rollNo, String enrollmentNo) {
+        for (Student student : students.values()) {
+            if (student.rollNo.equalsIgnoreCase(rollNo)
+                    || student.enrollmentNo.equalsIgnoreCase(enrollmentNo)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Create one stable daily check-in and branch code for each teacher.
+    private static TeacherAttendance recordTeacherAttendance(Teacher teacher) throws IOException {
+        if (teacher == null) {
+            throw new IOException(&quot;Teacher profile could not be found.&quot;);
+        }
+        String today = LocalDate.now().toString();
+        for (TeacherAttendance record : teacherAttendance) {
+            if (record.teacherLoginId.equals(teacher.loginId) &amp;&amp; record.attendanceDate.equals(today)) {
+                return record;
+            }
+        }
+
+        String dailyCode = generateDailyBranchCode(teacher, today);
+        String loginTime = LocalDateTime.now().format(LOGIN_TIME_FORMAT);
+        TeacherAttendance newRecord = new TeacherAttendance(teacher.loginId, teacher.teacherName,
+                teacher.branch, today, loginTime, dailyCode);
+        teacherAttendance.add(newRecord);
+        try {
+            saveTeacherAttendance();
+        } catch (IOException exception) {
+            teacherAttendance.remove(newRecord);
+            throw exception;
+        }
+        return newRecord;
+    }
+
+    // Generate a unique six-digit code that differs from the same teacher&#x27;s previous daily code.
+    private static String generateDailyBranchCode(Teacher teacher, String today) {
+        String previousCode = &quot;&quot;;
+        String previousDate = &quot;&quot;;
+        for (TeacherAttendance record : teacherAttendance) {
+            if (record.teacherLoginId.equals(teacher.loginId)
+                    &amp;&amp; record.attendanceDate.compareTo(today) &lt; 0
+                    &amp;&amp; record.attendanceDate.compareTo(previousDate) &gt; 0) {
+                previousDate = record.attendanceDate;
+                previousCode = record.dailyCode;
+            }
+        }
+
+        while (true) {
+            String code = String.format(Locale.ROOT, &quot;%06d&quot;, dailyCodeRandom.nextInt(1000000));
+            boolean alreadyUsedToday = false;
+            for (TeacherAttendance record : teacherAttendance) {
+                if (record.attendanceDate.equals(today) &amp;&amp; record.dailyCode.equals(code)) {
+                    alreadyUsedToday = true;
+                    break;
+                }
+            }
+            if (!alreadyUsedToday &amp;&amp; !code.equals(previousCode)) {
+                return code;
+            }
+        }
+    }
+
+    // Check whether a student supplied the active code for their own branch today.
+    private static boolean isValidBranchCode(String branch, String today, String dailyCode) {
+        if (dailyCode == null) {
+            return false;
+        }
+        for (TeacherAttendance record : teacherAttendance) {
+            if (record.branch.equals(branch) &amp;&amp; record.attendanceDate.equals(today)
+                    &amp;&amp; record.dailyCode.equalsIgnoreCase(dailyCode.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Return a clear campus-distance error when live geofence checks are enabled.
+    private static String campusLocationError(Map&lt;String, String&gt; fields) {
+        if (BYPASS_GEO_FOR_LOCAL_TESTING) {
+            return null;
+        }
+        String latitudeValue = fields.get(&quot;latitude&quot;);
+        String longitudeValue = fields.get(&quot;longitude&quot;);
+        if (latitudeValue == null || longitudeValue == null
+                || latitudeValue.isBlank() || longitudeValue.isBlank()) {
+            return &quot;Location access is required to mark attendance.&quot;;
+        }
+
+        double latitude;
+        double longitude;
+        try {
+            latitude = Double.parseDouble(latitudeValue);
+            longitude = Double.parseDouble(longitudeValue);
+        } catch (NumberFormatException exception) {
+            return &quot;A valid campus location is required to mark attendance.&quot;;
+        }
+        if (!Double.isFinite(latitude) || !Double.isFinite(longitude)
+                || latitude &lt; -90.0 || latitude &gt; 90.0 || longitude &lt; -180.0 || longitude &gt; 180.0) {
+            return &quot;A valid campus location is required to mark attendance.&quot;;
+        }
+
+        double distance = distanceFromCampusMeters(latitude, longitude);
+        if (distance &gt; MAX_RADIUS_METERS) {
+            return String.format(Locale.ROOT,
+                    &quot;You are %.1f meters from campus. Attendance requires being within %.0f meters.&quot;,
+                    distance, MAX_RADIUS_METERS);
+        }
+        return null;
+    }
+
+    // Calculate distance from campus using the Haversine formula.
+    private static double distanceFromCampusMeters(double latitude, double longitude) {
+        double earthRadiusMeters = 6371000.0;
+        double latitudeDifference = Math.toRadians(latitude - CAMPUS_LAT);
+        double longitudeDifference = Math.toRadians(longitude - CAMPUS_LNG);
+        double campusLatitudeRadians = Math.toRadians(CAMPUS_LAT);
+        double latitudeRadians = Math.toRadians(latitude);
+        double haversineValue = Math.sin(latitudeDifference / 2.0) * Math.sin(latitudeDifference / 2.0)
+                + Math.cos(campusLatitudeRadians) * Math.cos(latitudeRadians)
+                * Math.sin(longitudeDifference / 2.0) * Math.sin(longitudeDifference / 2.0);
+        return 2.0 * earthRadiusMeters * Math.asin(Math.sqrt(haversineValue));
+    }
+
+    // Normalize identifiers for consistent lookup and CSV storage.
+    private static String normalizeIdentifier(String value) {
+        String cleaned = cleanField(value);
+        return cleaned == null ? null : cleaned.toUpperCase(Locale.ROOT);
+    }
+
+    // Trim user data and reject blank, oversized, or control-character fields.
+    private static String cleanField(String value) {
+        if (value == null) {
+            return null;
+        }
+        String cleaned = value.trim();
+        if (cleaned.isEmpty() || cleaned.length() &gt; 60) {
+            return null;
+        }
+        for (int index = 0; index &lt; cleaned.length(); index++) {
+            if (Character.isISOControl(cleaned.charAt(index))) {
+                return null;
+            }
+        }
+        return cleaned;
+    }
+
+    // Keep leave reasons on one CSV-safe line and allow a longer explanation than a name.
+    private static String cleanReason(String value) {
+        if (value == null) {
+            return null;
+        }
+        String cleaned = value.replace(&#x27;\r&#x27;, &#x27; &#x27;).replace(&#x27;\n&#x27;, &#x27; &#x27;).trim();
+        if (cleaned.isEmpty() || cleaned.length() &gt; 500) {
+            return null;
+        }
+        for (int index = 0; index &lt; cleaned.length(); index++) {
+            if (Character.isISOControl(cleaned.charAt(index))) {
+                return null;
+            }
+        }
+        return cleaned;
+    }
+
+    // Accept only the three workflow states used by leave applications.
+    private static boolean isValidLeaveStatus(String status) {
+        return &quot;Pending&quot;.equals(status) || &quot;Approved&quot;.equals(status) || &quot;Rejected&quot;.equals(status);
+    }
+
+    // Quote and escape fields before writing valid CSV.
+    private static String csvRow(String... fields) {
+        List&lt;String&gt; escaped = new ArrayList&lt;&gt;();
+        for (String field : fields) {
+            escaped.add(&quot;\&quot;&quot; + field.replace(&quot;\&quot;&quot;, &quot;\&quot;\&quot;&quot;) + &quot;\&quot;&quot;);
+        }
+        return String.join(&quot;,&quot;, escaped);
+    }
+
+    // Parse a single CSV row, including quoted commas and escaped quotes.
+    private static List&lt;String&gt; parseCsvLine(String line) throws IOException {
+        List&lt;String&gt; fields = new ArrayList&lt;&gt;();
+        StringBuilder field = new StringBuilder();
+        boolean quoted = false;
+        for (int index = 0; index &lt; line.length(); index++) {
+            char current = line.charAt(index);
+            if (quoted) {
+                if (current == &#x27;&quot;&#x27;) {
+                    if (index + 1 &lt; line.length() &amp;&amp; line.charAt(index + 1) == &#x27;&quot;&#x27;) {
+                        field.append(&#x27;&quot;&#x27;);
+                        index++;
+                    } else {
+                        quoted = false;
+                    }
+                } else {
+                    field.append(current);
+                }
+            } else if (current == &#x27;,&#x27;) {
+                fields.add(field.toString());
+                field.setLength(0);
+            } else if (current == &#x27;&quot;&#x27; &amp;&amp; field.length() == 0) {
+                quoted = true;
+            } else {
+                field.append(current);
+            }
+        }
+        if (quoted) {
+            throw new IOException(&quot;Invalid quoted CSV field&quot;);
+        }
+        fields.add(field.toString());
+        return fields;
+    }
+
+    // ================= 8. HTTP, JSON, AND STATIC FILE HELPERS =================
+    // Serve only the application&#x27;s three known frontend files.
+    private static void handleStaticFiles(HttpExchange exchange) throws IOException {
+        if (!&quot;GET&quot;.equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set(&quot;Allow&quot;, &quot;GET&quot;);
+            sendText(exchange, 405, &quot;Method not allowed&quot;, &quot;text/plain; charset=utf-8&quot;);
+            return;
+        }
+
+        String path = exchange.getRequestURI().getPath();
+        String fileName;
+        String contentType;
+        if (&quot;/&quot;.equals(path) || &quot;/index.html&quot;.equals(path)) {
+            fileName = &quot;index.html&quot;;
+            contentType = &quot;text/html; charset=utf-8&quot;;
+        } else if (&quot;/style.css&quot;.equals(path)) {
+            fileName = &quot;style.css&quot;;
+            contentType = &quot;text/css; charset=utf-8&quot;;
+        } else if (&quot;/app.js&quot;.equals(path)) {
+            fileName = &quot;app.js&quot;;
+            contentType = &quot;text/javascript; charset=utf-8&quot;;
+        } else {
+            sendText(exchange, 404, &quot;Not found&quot;, &quot;text/plain; charset=utf-8&quot;);
+            return;
+        }
+
+        Path file = Path.of(fileName);
+        if (!Files.isRegularFile(file)) {
+            sendText(exchange, 404, &quot;Frontend file not found: &quot; + fileName, &quot;text/plain; charset=utf-8&quot;);
+            return;
+        }
+        byte[] content = Files.readAllBytes(file);
+        exchange.getResponseHeaders().set(&quot;Content-Type&quot;, contentType);
+        exchange.getResponseHeaders().set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;);
+        exchange.sendResponseHeaders(200, content.length);
+        try (var output = exchange.getResponseBody()) {
+            output.write(content);
+        }
+    }
+
+    // Read JSON string fields from the small browser API request bodies.
+    private static Map&lt;String, String&gt; readJsonFields(HttpExchange exchange) throws IOException {
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        Map&lt;String, String&gt; fields = new LinkedHashMap&lt;&gt;();
+        Pattern property = Pattern.compile(&quot;\&quot;((?:\\\\.|[^\&quot;\\\\])*)\&quot;\\s*:\\s*\&quot;((?:\\\\.|[^\&quot;\\\\])*)\&quot;&quot;);
+        Matcher matcher = property.matcher(body);
+        while (matcher.find()) {
+            fields.put(decodeJsonString(matcher.group(1)), decodeJsonString(matcher.group(2)));
+        }
+        if (!body.stripLeading().startsWith(&quot;{&quot;) || !body.stripTrailing().endsWith(&quot;}&quot;)) {
+            throw new IllegalArgumentException(&quot;Expected a JSON object&quot;);
+        }
+        return fields;
+    }
+
+    // Decode standard JSON string escapes.
+    private static String decodeJsonString(String value) {
+        StringBuilder decoded = new StringBuilder();
+        for (int index = 0; index &lt; value.length(); index++) {
+            char current = value.charAt(index);
+            if (current != &#x27;\\&#x27;) {
+                decoded.append(current);
+                continue;
+            }
+            if (++index &gt;= value.length()) {
+                throw new IllegalArgumentException(&quot;Invalid JSON escape&quot;);
+            }
+            char escaped = value.charAt(index);
+            if (escaped == &#x27;&quot;&#x27; || escaped == &#x27;\\&#x27; || escaped == &#x27;/&#x27;) {
+                decoded.append(escaped);
+            } else if (escaped == &#x27;b&#x27;) {
+                decoded.append(&#x27;\b&#x27;);
+            } else if (escaped == &#x27;f&#x27;) {
+                decoded.append(&#x27;\f&#x27;);
+            } else if (escaped == &#x27;n&#x27;) {
+                decoded.append(&#x27;\n&#x27;);
+            } else if (escaped == &#x27;r&#x27;) {
+                decoded.append(&#x27;\r&#x27;);
+            } else if (escaped == &#x27;t&#x27;) {
+                decoded.append(&#x27;\t&#x27;);
+            } else if (escaped == &#x27;u&#x27;) {
+                if (index + 4 &gt;= value.length()) {
+                    throw new IllegalArgumentException(&quot;Invalid Unicode escape&quot;);
+                }
+                try {
+                    decoded.append((char) Integer.parseInt(value.substring(index + 1, index + 5), 16));
+                } catch (NumberFormatException exception) {
+                    throw new IllegalArgumentException(&quot;Invalid Unicode escape&quot;, exception);
+                }
+                index += 4;
+            } else {
+                throw new IllegalArgumentException(&quot;Invalid JSON escape&quot;);
+            }
+        }
+        return decoded.toString();
+    }
+
+    // Escape values before returning JSON strings.
+    private static String jsonString(String value) {
+        StringBuilder escaped = new StringBuilder(&quot;\&quot;&quot;);
+        for (char current : value.toCharArray()) {
+            if (current == &#x27;&quot;&#x27;) {
+                escaped.append(&quot;\\\&quot;&quot;);
+            } else if (current == &#x27;\\&#x27;) {
+                escaped.append(&quot;\\\\&quot;);
+            } else if (current == &#x27;\b&#x27;) {
+                escaped.append(&quot;\\b&quot;);
+            } else if (current == &#x27;\f&#x27;) {
+                escaped.append(&quot;\\f&quot;);
+            } else if (current == &#x27;\n&#x27;) {
+                escaped.append(&quot;\\n&quot;);
+            } else if (current == &#x27;\r&#x27;) {
+                escaped.append(&quot;\\r&quot;);
+            } else if (current == &#x27;\t&#x27;) {
+                escaped.append(&quot;\\t&quot;);
+            } else if (current &lt; 0x20) {
+                escaped.append(String.format(&quot;\\u%04x&quot;, (int) current));
+            } else {
+                escaped.append(current);
+            }
+        }
+        return escaped.append(&#x27;&quot;&#x27;).toString();
+    }
+
+    // Read a decoded query-string value such as rollNo.
+    private static String queryParameter(HttpExchange exchange, String name) {
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query == null) {
+            return null;
+        }
+        String[] parts = query.split(&quot;&amp;&quot;);
+        for (String part : parts) {
+            String[] pair = part.split(&quot;=&quot;, 2);
+            String key = URLDecoder.decode(pair[0], StandardCharsets.UTF_8);
+            if (name.equals(key)) {
+                return pair.length &gt; 1 ? URLDecoder.decode(pair[1], StandardCharsets.UTF_8) : &quot;&quot;;
+            }
+        }
+        return null;
+    }
+
+    // Return a JSON error object using the shared escaping helper.
+    private static String errorJson(String message) {
+        return &quot;{\&quot;error\&quot;:&quot; + jsonString(message) + &quot;}&quot;;
+    }
+
+    // Send JSON with no-store caching headers.
+    private static void sendJson(HttpExchange exchange, int statusCode, String body) throws IOException {
+        exchange.getResponseHeaders().set(&quot;Cache-Control&quot;, &quot;no-store&quot;);
+        sendText(exchange, statusCode, body, &quot;application/json; charset=utf-8&quot;);
+    }
+
+    // Send a UTF-8 response and close the response stream.
+    private static void sendText(HttpExchange exchange, int statusCode, String body, String contentType)
+            throws IOException {
+        byte[] content = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set(&quot;Content-Type&quot;, contentType);
+        exchange.getResponseHeaders().set(&quot;X-Content-Type-Options&quot;, &quot;nosniff&quot;);
+        exchange.sendResponseHeaders(statusCode, content.length);
+        try (var output = exchange.getResponseBody()) {
+            output.write(content);
+        }
+    }
+
+    // ================= 9. DOMAIN DATA CLASSES =================
+    // Keep a calendar row&#x27;s student identity and status together for API responses.
+    private static final class CalendarEntry {
+        private final String rollNo;
+        private final String enrollmentNo;
+        private final String name;
+        private final String branch;
+        private final String date;
+        private final String status;
+
+        private CalendarEntry(Student student, String date, String status) {
+            this.rollNo = student.rollNo;
+            this.enrollmentNo = student.enrollmentNo;
+            this.name = student.name;
+            this.branch = student.branch;
+            this.date = date;
+            this.status = status;
+        }
+
+        // Convert one filtered attendance row to JSON.
+        private String toJson() {
+            return &quot;{\&quot;rollNo\&quot;:&quot; + jsonString(rollNo)
+                    + &quot;,\&quot;enrollmentNo\&quot;:&quot; + jsonString(enrollmentNo)
+                    + &quot;,\&quot;name\&quot;:&quot; + jsonString(name)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch)
+                    + &quot;,\&quot;date\&quot;:&quot; + jsonString(date)
+                    + &quot;,\&quot;status\&quot;:&quot; + jsonString(status) + &quot;}&quot;;
+        }
+    }
+
+    // Store each student&#x27;s leave request and its branch teacher&#x27;s decision.
+    private static final class LeaveApplication {
+        private final String leaveId;
+        private final String rollNo;
+        private final String studentName;
+        private final String enrollmentNo;
+        private final String branch;
+        private final String fromDate;
+        private final String toDate;
+        private final String reason;
+        private String status;
+        private final String submittedAt;
+        private String reviewedAt;
+
+        private LeaveApplication(String leaveId, String rollNo, String studentName, String enrollmentNo,
+                String branch, String fromDate, String toDate, String reason, String status,
+                String submittedAt, String reviewedAt) {
+            this.leaveId = leaveId;
+            this.rollNo = rollNo;
+            this.studentName = studentName;
+            this.enrollmentNo = enrollmentNo;
+            this.branch = branch;
+            this.fromDate = fromDate;
+            this.toDate = toDate;
+            this.reason = reason;
+            this.status = status;
+            this.submittedAt = submittedAt;
+            this.reviewedAt = reviewedAt;
+        }
+
+        // Return enough request details for the student and their branch teacher.
+        private String toJson() {
+            return &quot;{\&quot;leaveId\&quot;:&quot; + jsonString(leaveId)
+                    + &quot;,\&quot;rollNo\&quot;:&quot; + jsonString(rollNo)
+                    + &quot;,\&quot;studentName\&quot;:&quot; + jsonString(studentName)
+                    + &quot;,\&quot;enrollmentNo\&quot;:&quot; + jsonString(enrollmentNo)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch)
+                    + &quot;,\&quot;fromDate\&quot;:&quot; + jsonString(fromDate)
+                    + &quot;,\&quot;toDate\&quot;:&quot; + jsonString(toDate)
+                    + &quot;,\&quot;reason\&quot;:&quot; + jsonString(reason)
+                    + &quot;,\&quot;status\&quot;:&quot; + jsonString(status)
+                    + &quot;,\&quot;submittedAt\&quot;:&quot; + jsonString(submittedAt)
+                    + &quot;,\&quot;reviewedAt\&quot;:&quot; + jsonString(reviewedAt) + &quot;}&quot;;
+        }
+    }
+
+    // Keep each daily teacher check-in and its branch code in one plain data class.
+    private static final class TeacherAttendance {
+        private final String teacherLoginId;
+        private final String teacherName;
+        private final String branch;
+        private final String attendanceDate;
+        private final String loginTime;
+        private final String dailyCode;
+
+        private TeacherAttendance(String teacherLoginId, String teacherName, String branch,
+                String attendanceDate, String loginTime, String dailyCode) {
+            this.teacherLoginId = teacherLoginId;
+            this.teacherName = teacherName;
+            this.branch = branch;
+            this.attendanceDate = attendanceDate;
+            this.loginTime = loginTime;
+            this.dailyCode = dailyCode;
+        }
+
+        // Hide the student-facing code from the admin&#x27;s attendance log.
+        private String toJson(boolean includeDailyCode) {
+            String json = &quot;{\&quot;teacherLoginId\&quot;:&quot; + jsonString(teacherLoginId)
+                    + &quot;,\&quot;teacherName\&quot;:&quot; + jsonString(teacherName)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch)
+                    + &quot;,\&quot;date\&quot;:&quot; + jsonString(attendanceDate)
+                    + &quot;,\&quot;loginTime\&quot;:&quot; + jsonString(loginTime);
+            if (includeDailyCode) {
+                json += &quot;,\&quot;dailyCode\&quot;:&quot; + jsonString(dailyCode);
+            }
+            return json + &quot;}&quot;;
+        }
+    }
+
+    // Keep the five role types plain and explicit for easy maintenance.
+    private static final class Teacher {
+        private final String teacherName;
+        private final String loginId;
+        private final String branchCode;
+        private final String branch;
+
+        private Teacher(String teacherName, String loginId, String branchCode, String branch) {
+            this.teacherName = teacherName;
+            this.loginId = loginId;
+            this.branchCode = branchCode;
+            this.branch = branch;
+        }
+
+        // Convert teacher directory details to a JSON object.
+        private String toJson() {
+            return &quot;{\&quot;teacherName\&quot;:&quot; + jsonString(teacherName)
+                    + &quot;,\&quot;loginId\&quot;:&quot; + jsonString(loginId)
+                    + &quot;,\&quot;branchCode\&quot;:&quot; + jsonString(branchCode)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch) + &quot;}&quot;;
+        }
+    }
+
+    private static final class Session {
+        private final String token;
+        private final String username;
+        private final String role;
+        private final String displayName;
+        private final String branch;
+        private final String branchCode;
+        private final String loginId;
+        private final String enrollmentNo;
+        private String dailyCode = &quot;&quot;;
+
+        private Session(String token, String username, String role, String displayName,
+                String branch, String branchCode, String loginId, String enrollmentNo) {
+            this.token = token;
+            this.username = username;
+            this.role = role;
+            this.displayName = displayName;
+            this.branch = branch;
+            this.branchCode = branchCode;
+            this.loginId = loginId;
+            this.enrollmentNo = enrollmentNo;
+        }
+
+        // Include the complete signed-in profile in the current-session response.
+        private String toJson() {
+            return &quot;{\&quot;username\&quot;:&quot; + jsonString(username)
+                    + &quot;,\&quot;role\&quot;:&quot; + jsonString(role)
+                    + &quot;,\&quot;displayName\&quot;:&quot; + jsonString(displayName)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch)
+                    + &quot;,\&quot;branchCode\&quot;:&quot; + jsonString(branchCode)
+                    + &quot;,\&quot;loginId\&quot;:&quot; + jsonString(loginId)
+                    + &quot;,\&quot;enrollmentNo\&quot;:&quot; + jsonString(enrollmentNo)
+                    + &quot;,\&quot;dailyCode\&quot;:&quot; + jsonString(dailyCode) + &quot;}&quot;;
+        }
+
+        // Include the bearer token after a successful login.
+        private String toLoginJson() {
+            String profile = toJson();
+            return &quot;{\&quot;token\&quot;:&quot; + jsonString(token) + &quot;,&quot; + profile.substring(1);
+        }
+    }
+
+    private static final class Student {
+        private final String rollNo;
+        private final String enrollmentNo;
+        private final String name;
+        private final String branch;
+        private final Map&lt;String, Boolean&gt; attendance = new LinkedHashMap&lt;&gt;();
+
+        private Student(String rollNo, String enrollmentNo, String name, String branch) {
+            this.rollNo = rollNo;
+            this.enrollmentNo = enrollmentNo;
+            this.name = name;
+            this.branch = branch;
+        }
+
+        // Calculate attendance totals and return a student directory JSON object.
+        private String toJson() {
+            int presentDays = 0;
+            for (boolean present : attendance.values()) {
+                if (present) {
+                    presentDays++;
+                }
+            }
+            int totalDays = attendance.size();
+            int percentage = totalDays == 0 ? 0 : (int) Math.round(100.0 * presentDays / totalDays);
+            Boolean today = attendance.get(LocalDate.now().toString());
+            String todayStatus = today == null ? &quot;null&quot; : jsonString(today ? &quot;present&quot; : &quot;absent&quot;);
+            return &quot;{\&quot;rollNo\&quot;:&quot; + jsonString(rollNo)
+                    + &quot;,\&quot;enrollmentNo\&quot;:&quot; + jsonString(enrollmentNo)
+                    + &quot;,\&quot;name\&quot;:&quot; + jsonString(name)
+                    + &quot;,\&quot;branch\&quot;:&quot; + jsonString(branch)
+                    + &quot;,\&quot;attendancePercentage\&quot;:&quot; + percentage
+                    + &quot;,\&quot;presentDays\&quot;:&quot; + presentDays
+                    + &quot;,\&quot;totalDays\&quot;:&quot; + totalDays
+                    + &quot;,\&quot;todayStatus\&quot;:&quot; + todayStatus + &quot;}&quot;;
+        }
+    }
+}
+</code></pre></section>
+<section class="source-section"><header class="file-header"><h2>index.html</h2><span>133 lines</span></header><pre><code>&lt;!DOCTYPE html&gt;
+&lt;html lang=&quot;en&quot;&gt;
+&lt;head&gt;
+  &lt;!-- ================= 1. DOCUMENT SETUP ================= --&gt;
+  &lt;meta charset=&quot;UTF-8&quot;&gt;
+  &lt;meta name=&quot;viewport&quot; content=&quot;width=device-width, initial-scale=1.0&quot;&gt;
+  &lt;meta name=&quot;theme-color&quot; content=&quot;#f5f7fb&quot;&gt;
+  &lt;title&gt;Attendwise | College Attendance ERP&lt;/title&gt;
+  &lt;link rel=&quot;stylesheet&quot; href=&quot;/style.css&quot;&gt;
+  &lt;script src=&quot;/app.js&quot; defer&gt;&lt;/script&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;!-- ================= 2. UNIFIED LOGIN ================= --&gt;
+  &lt;section id=&quot;loginScreen&quot; class=&quot;login-screen&quot;&gt;
+    &lt;div class=&quot;login-card&quot;&gt;
+      &lt;a class=&quot;brand login-brand&quot; href=&quot;/&quot; aria-label=&quot;Attendwise home&quot;&gt;
+        &lt;span class=&quot;brand-mark&quot; aria-hidden=&quot;true&quot;&gt;A&lt;/span&gt;
+        &lt;span class=&quot;brand-copy&quot;&gt;&lt;strong&gt;Attend&lt;span&gt;wise&lt;/span&gt;&lt;/strong&gt;&lt;small&gt;COLLEGE ATTENDANCE ERP&lt;/small&gt;&lt;/span&gt;
+      &lt;/a&gt;
+      &lt;p class=&quot;eyebrow&quot;&gt;WELCOME BACK&lt;/p&gt;
+      &lt;h1&gt;Sign in to Attendwise&lt;/h1&gt;
+      &lt;p class=&quot;login-copy&quot;&gt;One secure entry point for administrators, teachers, and students.&lt;/p&gt;
+      &lt;form id=&quot;loginForm&quot;&gt;
+        &lt;label class=&quot;form-field&quot;&gt;Sign in as
+          &lt;select id=&quot;roleSelector&quot; name=&quot;role&quot;&gt;
+            &lt;option value=&quot;admin&quot;&gt;Admin / Principal&lt;/option&gt;
+            &lt;option value=&quot;teacher&quot;&gt;Teacher&lt;/option&gt;
+            &lt;option value=&quot;student&quot;&gt;Student&lt;/option&gt;
+          &lt;/select&gt;
+        &lt;/label&gt;
+        &lt;label class=&quot;form-field&quot;&gt;Name
+          &lt;input id=&quot;loginName&quot; name=&quot;name&quot; required autocomplete=&quot;username&quot; placeholder=&quot;Your full name&quot;&gt;
+        &lt;/label&gt;
+        &lt;label id=&quot;loginPasswordField&quot; class=&quot;form-field&quot;&gt;Password
+          &lt;input id=&quot;loginPassword&quot; name=&quot;password&quot; type=&quot;password&quot; autocomplete=&quot;current-password&quot; placeholder=&quot;Admin password&quot;&gt;
+        &lt;/label&gt;
+        &lt;label id=&quot;loginIdentifierField&quot; class=&quot;form-field&quot; hidden&gt;Roll number or enrollment number
+          &lt;input id=&quot;loginIdentifier&quot; name=&quot;identifier&quot; autocomplete=&quot;off&quot; placeholder=&quot;e.g. CSE001 or ENR-CSE001&quot;&gt;
+        &lt;/label&gt;
+        &lt;div id=&quot;loginError&quot; class=&quot;login-error&quot; role=&quot;alert&quot; hidden&gt;&lt;/div&gt;
+        &lt;button class=&quot;primary-button login-submit&quot; type=&quot;submit&quot;&gt;Sign in &lt;span aria-hidden=&quot;true&quot;&gt;→&lt;/span&gt;&lt;/button&gt;
+      &lt;/form&gt;
+      &lt;div class=&quot;login-hint&quot;&gt;
+        &lt;strong&gt;Demo credentials&lt;/strong&gt;
+        &lt;span&gt;Admin: &lt;code&gt;Admin&lt;/code&gt; / &lt;code&gt;admin123&lt;/code&gt;&lt;/span&gt;
+        &lt;span&gt;Teacher: &lt;code&gt;Asha Sharma&lt;/code&gt; / &lt;code&gt;CSE355&lt;/code&gt;&lt;/span&gt;
+        &lt;span&gt;Student: &lt;code&gt;Niranjan&lt;/code&gt; / &lt;code&gt;DCS001&lt;/code&gt;&lt;/span&gt;
+      &lt;/div&gt;
+    &lt;/div&gt;
+    &lt;p class=&quot;login-footer&quot;&gt;MULTI-BRANCH COLLEGE ATTENDANCE ERP&lt;/p&gt;
+  &lt;/section&gt;
+
+  &lt;!-- ================= 3. APPLICATION NAVIGATION ================= --&gt;
+  &lt;div id=&quot;dashboard&quot; class=&quot;page-shell&quot; hidden&gt;
+    &lt;header class=&quot;topbar&quot;&gt;
+      &lt;a class=&quot;brand&quot; href=&quot;/&quot; aria-label=&quot;Attendwise home&quot;&gt;
+        &lt;span class=&quot;brand-mark&quot; aria-hidden=&quot;true&quot;&gt;A&lt;/span&gt;
+        &lt;span class=&quot;brand-copy&quot;&gt;&lt;strong&gt;Attend&lt;span&gt;wise&lt;/span&gt;&lt;/strong&gt;&lt;small&gt;COLLEGE ATTENDANCE ERP&lt;/small&gt;&lt;/span&gt;
+      &lt;/a&gt;
+      &lt;div class=&quot;header-actions&quot;&gt;
+        &lt;button id=&quot;calendarButton&quot; class=&quot;calendar-button&quot; type=&quot;button&quot; hidden&gt;Calendar&lt;/button&gt;
+        &lt;span id=&quot;sessionBadge&quot; class=&quot;session-badge&quot;&gt;&lt;/span&gt;
+        &lt;div class=&quot;server-status&quot;&gt;&lt;span class=&quot;status-dot&quot;&gt;&lt;/span&gt; System online&lt;/div&gt;
+        &lt;button id=&quot;logoutButton&quot; class=&quot;logout-button&quot; type=&quot;button&quot;&gt;Logout&lt;/button&gt;
+      &lt;/div&gt;
+    &lt;/header&gt;
+    &lt;nav id=&quot;mainNavigation&quot; class=&quot;main-navigation&quot; aria-label=&quot;Main navigation&quot;&gt;
+      &lt;button class=&quot;nav-tab active&quot; type=&quot;button&quot; data-page=&quot;dashboard&quot;&gt;Dashboard&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;admin&quot; data-roles=&quot;admin&quot;&gt;Admin&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;attendance&quot; data-roles=&quot;admin,teacher&quot;&gt;Teacher Attendance&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;branch&quot; data-branch=&quot;Computer Science and Engineering&quot;&gt;Computer Science and Engineering&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;branch&quot; data-branch=&quot;Electrical Engineering&quot;&gt;Electrical Engineering&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;branch&quot; data-branch=&quot;Electrical (I.C.)&quot;&gt;Electrical (I.C.)&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;branch&quot; data-branch=&quot;Electronics Engineering&quot;&gt;Electronics Engineering&lt;/button&gt;
+      &lt;button class=&quot;nav-tab&quot; type=&quot;button&quot; data-page=&quot;branch&quot; data-branch=&quot;Industrial Control&quot;&gt;Industrial Control&lt;/button&gt;
+    &lt;/nav&gt;
+
+    &lt;!-- ================= 4. ROLE-AWARE PAGE CONTENT ================= --&gt;
+    &lt;main&gt;
+      &lt;div id=&quot;pageContent&quot;&gt;&lt;/div&gt;
+      &lt;div id=&quot;notice&quot; class=&quot;notice&quot; role=&quot;status&quot; aria-live=&quot;polite&quot; hidden&gt;&lt;/div&gt;
+    &lt;/main&gt;
+  &lt;/div&gt;
+
+  &lt;!-- ================= 5. STUDENT EDITOR ================= --&gt;
+  &lt;dialog id=&quot;studentDialog&quot; class=&quot;student-dialog&quot;&gt;
+    &lt;form id=&quot;studentForm&quot;&gt;
+      &lt;div class=&quot;dialog-heading&quot;&gt;
+        &lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;STUDENT DIRECTORY&lt;/p&gt;&lt;h2&gt;Add a student&lt;/h2&gt;&lt;/div&gt;
+        &lt;button class=&quot;icon-button&quot; id=&quot;closeDialogButton&quot; type=&quot;button&quot; aria-label=&quot;Close dialog&quot;&gt;×&lt;/button&gt;
+      &lt;/div&gt;
+      &lt;p class=&quot;section-copy&quot;&gt;Student records are saved to the college directory.&lt;/p&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Student name&lt;input name=&quot;name&quot; required maxlength=&quot;60&quot; placeholder=&quot;Full name&quot;&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Roll number&lt;input name=&quot;rollNo&quot; required maxlength=&quot;60&quot; placeholder=&quot;e.g. CSE001&quot;&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Enrollment number&lt;input name=&quot;enrollmentNo&quot; required maxlength=&quot;60&quot; placeholder=&quot;e.g. ENR-CSE001&quot;&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Branch
+        &lt;select id=&quot;studentBranch&quot; name=&quot;branch&quot; required&gt;
+          &lt;option value=&quot;Computer Science and Engineering&quot;&gt;Computer Science and Engineering&lt;/option&gt;
+          &lt;option value=&quot;Electrical Engineering&quot;&gt;Electrical Engineering&lt;/option&gt;
+          &lt;option value=&quot;Electrical (I.C.)&quot;&gt;Electrical (I.C.)&lt;/option&gt;
+          &lt;option value=&quot;Electronics Engineering&quot;&gt;Electronics Engineering&lt;/option&gt;
+          &lt;option value=&quot;Industrial Control&quot;&gt;Industrial Control&lt;/option&gt;
+        &lt;/select&gt;
+      &lt;/label&gt;
+      &lt;div class=&quot;dialog-actions&quot;&gt;
+        &lt;button class=&quot;secondary-button&quot; id=&quot;cancelDialogButton&quot; type=&quot;button&quot;&gt;Cancel&lt;/button&gt;
+        &lt;button class=&quot;primary-button&quot; type=&quot;submit&quot;&gt;Add student&lt;/button&gt;
+      &lt;/div&gt;
+    &lt;/form&gt;
+  &lt;/dialog&gt;
+
+  &lt;!-- ================= 6. STUDENT LEAVE APPLICATION ================= --&gt;
+  &lt;dialog id=&quot;leaveDialog&quot; class=&quot;student-dialog&quot;&gt;
+    &lt;form id=&quot;leaveForm&quot;&gt;
+      &lt;div class=&quot;dialog-heading&quot;&gt;
+        &lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;STUDENT REQUEST&lt;/p&gt;&lt;h2&gt;Leave / Chhuti application&lt;/h2&gt;&lt;/div&gt;
+        &lt;button class=&quot;icon-button&quot; id=&quot;closeLeaveDialogButton&quot; type=&quot;button&quot; aria-label=&quot;Close dialog&quot;&gt;×&lt;/button&gt;
+      &lt;/div&gt;
+      &lt;p class=&quot;section-copy&quot;&gt;This application is sent to your branch teacher for review.&lt;/p&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Student name&lt;input id=&quot;leaveStudentName&quot; name=&quot;studentName&quot; readonly&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Roll / Enrollment No&lt;input id=&quot;leaveStudentIdentifier&quot; name=&quot;studentIdentifier&quot; readonly&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Branch&lt;input id=&quot;leaveStudentBranch&quot; name=&quot;branch&quot; readonly&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Leave from&lt;input name=&quot;fromDate&quot; type=&quot;date&quot; required&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Leave to&lt;input name=&quot;toDate&quot; type=&quot;date&quot; required&gt;&lt;/label&gt;
+      &lt;label class=&quot;form-field&quot;&gt;Problem / Reason&lt;textarea name=&quot;reason&quot; required maxlength=&quot;500&quot; rows=&quot;4&quot; placeholder=&quot;Explain why you need leave&quot;&gt;&lt;/textarea&gt;&lt;/label&gt;
+      &lt;div class=&quot;dialog-actions&quot;&gt;
+        &lt;button class=&quot;secondary-button&quot; id=&quot;cancelLeaveDialogButton&quot; type=&quot;button&quot;&gt;Cancel&lt;/button&gt;
+        &lt;button class=&quot;primary-button&quot; type=&quot;submit&quot;&gt;Submit application&lt;/button&gt;
+      &lt;/div&gt;
+    &lt;/form&gt;
+  &lt;/dialog&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+</code></pre></section>
+<section class="source-section"><header class="file-header"><h2>style.css</h2><span>249 lines</span></header><pre><code>/* ================= 1. SHARED THEME ================= */
+:root {
+  color-scheme: light;
+  --ink: #17213a;
+  --muted: #788198;
+  --line: #e9edf4;
+  --surface: #fff;
+  --canvas: #f5f7fb;
+  --purple: #6b5ce7;
+  --green: #15956b;
+  --red: #d34b60;
+  font-family: &quot;Segoe UI&quot;, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--ink); background: radial-gradient(ellipse at 82% 0%, rgba(221, 217, 255, .32), transparent 31rem), var(--canvas); }
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+h1, h2, p { margin-top: 0; }
+h1 { margin-bottom: 8px; font-size: clamp(26px, 3vw, 35px); letter-spacing: -.8px; }
+h2 { margin-bottom: 6px; font-size: 20px; }
+
+/* ================= 2. BRAND AND LOGIN SCREEN ================= */
+.page-shell { 
+  max-width: 1540px; 
+  margin: 0 auto; 
+  padding: 0 42px 36px; 
+}
+
+.brand {
+   display: inline-flex; 
+   gap: 12px; 
+   align-items: center; 
+   color: inherit; 
+   text-decoration: none; 
+  }
+
+.brand-mark { 
+  width: 40px;
+  height: 40px; 
+  display: grid;
+  place-items: center;
+  border-radius: 13px; 
+  color: #fff; 
+  background: linear-gradient(145deg, #897af4, #5a4bd0); 
+  font-size: 20px; 
+  font-weight: 800; 
+  box-shadow: 0 6px 14px #6555d436;
+ }
+
+.brand-copy { 
+  display: grid; 
+  gap: 1px;
+}
+
+ .brand-copy strong { 
+  font-size: 17px; 
+  font-weight: 800; 
+  letter-spacing: -.5px; 
+}
+.brand-copy strong span { color: var(--purple); }
+.brand-copy small { color: #9299ab; font-size: 9px; font-weight: 700; letter-spacing: 1.1px; }
+.login-screen { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 30px 16px 20px; }
+.login-card { width: min(100%, 430px); padding: 32px 36px 26px; border: 1px solid #e8ecf3; border-radius: 17px; background: #fff; box-shadow: 0 16px 48px rgba(30, 42, 75, .08); }
+.login-brand { margin-bottom: 30px; }
+.login-card h1 { margin-bottom: 8px; font-size: 28px; }
+.login-copy, .section-copy { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.login-copy { margin-bottom: 22px; }
+.login-card .form-field { margin: 14px 0; }
+.login-submit { width: 100%; margin-top: 8px; }
+.login-submit span { float: right; }
+.login-hint { display: grid; gap: 7px; margin-top: 22px; padding: 13px 14px; border: 1px solid #f0effa; border-radius: 9px; color: #7e879a; background: #faf9ff; font-size: 10px; }
+.login-hint strong { color: #515b72; font-size: 11px; }
+.login-hint code { color: #6758d6; font-family: Consolas, monospace; }
+.login-footer { margin: 18px 0 0; color: #a0a6b5; font-size: 9px; font-weight: 700; letter-spacing: 1.2px; text-align: center; }
+.eyebrow { margin: 0 0 8px; color: #8991a5; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; }
+.login-error { margin: 10px 0; padding: 10px; border-radius: 7px; color: #a4384a; background: #fff0f2; font-size: 12px; }
+
+/* ================= 3. HEADER AND NAVIGATION ================= */
+.topbar { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid rgba(226, 230, 240, .8); }
+.header-actions { display: flex; align-items: center; gap: 10px; }
+.server-status, .session-badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #e6eee9; border-radius: 99px; background: #fff; color: #667366; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.session-badge { border-color: #e8e5fb; color: #6254c9; background: #faf9ff; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #28b47f; box-shadow: 0 0 0 3px #e5f7ef; }
+.logout-button { min-height: 34px; padding: 0 12px; border: 1px solid #e8ebf2; border-radius: 8px; color: #737d92; background: #fff; font-size: 11px; font-weight: 700; }
+.logout-button:hover, .secondary-button:hover { color: #6152cf; background: #faf9ff; }
+.main-navigation { display: flex; gap: 6px; overflow-x: auto; padding: 13px 0; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.nav-tab { flex: 0 0 auto; min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; color: #6d778d; background: transparent; font-size: 11px; font-weight: 650; }
+.nav-tab:hover { color: #5749c9; background: #f0eeff; }
+.nav-tab.active { border-color: #e5e1fc; color: #594bc9; background: #f0eeff; }
+
+/* ================= 4. DASHBOARD AND PROFILE CARDS ================= */
+main { padding-top: 28px; }
+.welcome { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 24px; }
+.welcome-copy { margin: 0; color: var(--muted); font-size: 13px; }
+.today-card { display: flex; gap: 11px; align-items: center; padding: 10px 13px; border: 1px solid #e9ebf2; border-radius: 11px; background: rgba(255,255,255,.82); }
+.today-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--purple); background: #f0eeff; }
+.today-card span:last-child { display: grid; gap: 3px; }
+.today-card small { color: #9aa1b1; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+.today-card strong { font-size: 11px; }
+.stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 23px; }
+.stat-card, .content-card, .profile-card { border: 1px solid #e9edf4; border-radius: 13px; background: var(--surface); box-shadow: 0 4px 16px rgba(30, 42, 75, .025); }
+.stat-card { min-height: 120px; padding: 17px 18px; }
+.stat-label { color: #69738a; font-size: 11px; font-weight: 600; }
+.stat-value { display: block; margin-top: 11px; font-size: 25px; font-weight: 800; }
+.stat-note { display: block; margin-top: 3px; color: #a0a6b5; font-size: 10px; }
+.profile-card { display: flex; align-items: center; gap: 15px; padding: 20px; }
+.profile-avatar, .avatar { display: grid; flex: 0 0 auto; place-items: center; border-radius: 12px; color: #6658cc; background: #f0eeff; font-weight: 800; }
+.profile-avatar { width: 52px; height: 52px; }
+.profile-card h2 { margin: 0 0 5px; }
+.profile-meta { margin: 0; color: #828ba0; font-size: 11px; }
+.page-footnote { margin: 16px 0 0; color: #a0a6b5; text-align: center; font-size: 10px; }
+
+/* ================= 5. TABLES, SEARCH, AND ACTIONS ================= */
+.content-card { overflow: hidden; margin-bottom: 20px; }
+.card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 19px 21px; }
+.card-heading h2 { margin-bottom: 4px; }
+.card-heading .section-copy { margin: 0; }
+.table-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 20px; border-top: 1px solid #f0f2f6; border-bottom: 1px solid #edf0f5; background: #fcfcfe; }
+.search-box { width: min(380px, 100%); height: 37px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #e8ebf2; border-radius: 8px; background: #fff; }
+.search-box input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); font-size: 11px; }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; min-width: 620px; border-collapse: collapse; text-align: left; }
+thead { background: #fbfcfe; }
+th { padding: 12px 14px; color: #98a0b0; font-size: 9px; font-weight: 700; letter-spacing: .7px; white-space: nowrap; }
+td { height: 55px; padding: 9px 14px; border-top: 1px solid #f0f2f6; color: #69738a; font-size: 11px; }
+th:first-child, td:first-child { padding-left: 21px; }
+.student-cell { display: flex; align-items: center; gap: 9px; }
+.avatar { width: 30px; height: 30px; border-radius: 9px; font-size: 10px; }
+.student-name { color: #25304a; font-size: 11px; font-weight: 700; }
+.muted-cell { color: #929aab; }
+.row-actions, .mark-actions { display: flex; gap: 6px; }
+.small-button, .mark-button { min-height: 29px; padding: 0 9px; border: 1px solid #e8ebf1; border-radius: 6px; color: #737d92; background: #fff; font-size: 10px; font-weight: 600; }
+.small-button.danger:hover, .mark-button.absent:hover { border-color: #f0c4ca; color: #bd4c5d; background: #fff7f8; }
+.small-button:hover, .mark-button:hover { border-color: #b7e5d2; color: #14825e; background: #f1fbf6; }
+.mark-button.active.present { border-color: #c5ead9; color: #14825e; background: #effaf5; }
+.mark-button.active.absent { border-color: #f2cbd0; color: #bd4c5d; background: #fff4f5; }
+.badge { display: inline-flex; padding: 5px 8px; border-radius: 6px; color: #16835f; background: #eaf8f1; font-size: 10px; font-weight: 700; }
+.badge.low { color: #c04b5c; background: #fff0f1; }
+.empty-state { padding: 35px 20px; color: #929aab; text-align: center; font-size: 12px; }
+.notice { margin: 14px 0; padding: 10px 12px; border-radius: 8px; color: #286c54; background: #edf9f3; font-size: 12px; }
+.notice.error { color: #a4384a; background: #fff0f2; }
+
+/* ================= 6. FORMS AND STUDENT DIALOG ================= */
+.form-field { display: grid; gap: 7px; margin: 13px 0; color: #59647a; font-size: 11px; font-weight: 700; }
+.form-field input, .form-field select { width: 100%; height: 40px; padding: 0 11px; border: 1px solid #e5e9f0; border-radius: 8px; outline: none; color: var(--ink); background: #fff; font-size: 12px; }
+.form-field input:focus, .form-field select:focus { border-color: #887be8; box-shadow: 0 0 0 3px #887be81c; }
+.primary-button, .secondary-button { min-height: 38px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 11px; font-weight: 700; }
+.primary-button { color: #fff; background: #6858df; box-shadow: 0 4px 10px #6858df26; }
+.primary-button:hover { background: #5949d0; }
+.primary-button:disabled { cursor: wait; opacity: .65; }
+.secondary-button { border: 1px solid var(--line); color: #68728a; background: #fff; }
+.student-dialog { width: min(430px, calc(100% - 30px)); padding: 23px; border: 1px solid #e8ecf3; border-radius: 15px; color: var(--ink); box-shadow: 0 24px 80px #1a214033; }
+.student-dialog::backdrop { background: #1c244266; backdrop-filter: blur(2px); }
+.dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; }
+.dialog-heading .eyebrow { margin-bottom: 6px; }
+.dialog-heading h2 { margin: 0; }
+.student-dialog .section-copy { margin: 10px 0 18px; }
+.icon-button { width: 30px; height: 30px; border: 0; border-radius: 8px; color: #818a9d; background: #f3f5f8; font-size: 20px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+
+/* ================= 7. RESPONSIVE LAYOUT ================= */
+@media (max-width: 850px) {
+  .page-shell { padding-right: 22px; padding-left: 22px; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .page-shell { padding: 0 14px 24px; }
+  .login-card { padding: 27px 22px 22px; }
+  .topbar { min-height: 68px; }
+  .header-actions { gap: 5px; }
+  .session-badge { display: none; }
+  .server-status { padding: 7px 8px; font-size: 10px; }
+  .logout-button { min-height: 31px; padding: 0 8px; font-size: 10px; }
+  .main-navigation { margin: 0 -14px; padding: 11px 14px; }
+  main { padding-top: 22px; }
+  .welcome { align-items: flex-start; }
+  .welcome-copy { max-width: 235px; line-height: 1.5; }
+  .today-card { gap: 7px; padding: 8px; }
+  .today-card strong { font-size: 9px; }
+  .stats-grid { gap: 9px; }
+  .stat-card { min-height: 108px; padding: 13px; }
+  .card-heading { align-items: flex-start; padding: 16px 13px; }
+  .card-heading .primary-button { padding: 0 9px; font-size: 10px; }
+  .table-toolbar { align-items: stretch; flex-direction: column; padding: 10px 13px; }
+  th:first-child, td:first-child { padding-left: 13px; }
+}
+
+/* ================= 8. CAMPUS CHECK-IN AND DAILY CODE ================= */
+.daily-code-card { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 20px; padding: 21px 23px; border: 1px solid #e4e0fb; border-radius: 14px; background: linear-gradient(120deg, #fff, #f7f5ff); box-shadow: 0 6px 22px rgba(30, 42, 75, .035); }
+.daily-code-card h2 { margin-bottom: 5px; }
+.daily-code-card .section-copy { margin: 0; }
+.daily-code-value { min-width: 150px; padding: 12px 18px; border: 1px dashed #bdb4f5; border-radius: 10px; color: #594bc9; background: #fff; font: 800 28px Consolas, monospace; letter-spacing: 3px; text-align: center; }
+.self-attendance-body { padding: 0 21px 20px; }
+.attendance-status-banner { display: flex; flex-direction: column; gap: 4px; padding: 13px 15px; border-radius: 9px; font-size: 12px; }
+.attendance-status-banner strong { font-size: 13px; }
+.attendance-status-banner span { font-size: 11px; }
+.attendance-status-banner.present { color: #176f52; background: #eaf8f1; }
+.attendance-status-banner.absent { color: #a4384a; background: #fff0f2; }
+.attendance-status-banner.not-marked { color: #765714; background: #fff7e6; }
+.self-attendance-form { display: flex; align-items: flex-end; gap: 11px; margin-top: 13px; }
+.self-attendance-form .form-field { flex: 1; margin: 0; }
+.self-attendance-form button { flex: 0 0 auto; margin-bottom: 1px; }
+
+@media (max-width: 560px) {
+  .daily-code-card { align-items: flex-start; flex-direction: column; padding: 17px 14px; }
+  .daily-code-value { width: 100%; }
+  .self-attendance-body { padding: 0 13px 15px; }
+  .self-attendance-form { align-items: stretch; flex-direction: column; }
+}
+
+/* ================= 9. LEAVE APPLICATIONS AND ADMIN CALENDAR ================= */
+.calendar-button { min-height: 34px; padding: 0 12px; border: 1px solid #e5e1fc; border-radius: 8px; color: #594bc9; background: #f0eeff; font-size: 11px; font-weight: 700; }
+.calendar-button:hover { background: #e8e4ff; }
+.calendar-button.active { border-color: #bdb4f5; background: #e8e4ff; }
+.form-field textarea { width: 100%; min-height: 96px; padding: 10px 11px; border: 1px solid #e5e9f0; border-radius: 8px; outline: none; color: var(--ink); font: inherit; font-size: 12px; resize: vertical; }
+.form-field textarea:focus { border-color: #887be8; box-shadow: 0 0 0 3px #887be81c; }
+.leave-request-list { display: grid; gap: 11px; padding: 0 21px 20px; }
+.leave-request-card { padding: 15px; border: 1px solid #edf0f5; border-radius: 10px; background: #fcfcfe; }
+.leave-request-card h3 { margin: 0 0 6px; color: #25304a; font-size: 13px; }
+.leave-request-card p { margin: 4px 0; color: #788198; font-size: 11px; line-height: 1.5; }
+.leave-request-actions { display: flex; gap: 7px; margin-top: 11px; }
+.leave-status-banner { display: inline-flex; margin-top: 8px; padding: 6px 9px; border-radius: 6px; font-size: 10px; font-weight: 700; }
+.leave-status-banner.pending { color: #765714; background: #fff7e6; }
+.leave-status-banner.approved { color: #176f52; background: #eaf8f1; }
+.leave-status-banner.rejected { color: #a4384a; background: #fff0f2; }
+.calendar-controls { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 13px; padding: 15px 20px; border-bottom: 1px solid #edf0f5; background: #fcfcfe; }
+.calendar-filters, .calendar-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 9px; }
+.calendar-controls .form-field { min-width: 150px; margin: 0; }
+.calendar-controls .form-field select, .calendar-controls .form-field input { height: 36px; }
+.calendar-table { min-width: 680px; }
+
+@media print {
+  body * { visibility: hidden !important; }
+  #calendarReport, #calendarReport * { visibility: visible !important; }
+  #calendarReport { position: absolute; top: 0; left: 0; width: 100%; border: 0; box-shadow: none; }
+  #calendarReport .calendar-controls { display: none !important; }
+  #calendarReport table { width: 100%; min-width: 0; border-collapse: collapse; }
+  #calendarReport th, #calendarReport td { border: 1px solid #999; color: #111; font-size: 10pt; }
+  #calendarReport th { background: #eee !important; }
+}
+
+@media (max-width: 560px) {
+  .leave-request-list { padding: 0 13px 15px; }
+  .calendar-controls { align-items: stretch; flex-direction: column; padding: 12px 13px; }
+  .calendar-filters, .calendar-actions { align-items: stretch; flex-direction: column; }
+  .calendar-controls .form-field { min-width: 0; }
+}
+</code></pre></section>
+<section class="source-section"><header class="file-header"><h2>app.js</h2><span>915 lines</span></header><pre><code>// ================= 1. PAGE ELEMENTS AND APPLICATION STATE =================
+const CAMPUS_LAT = 28.8030;
+const CAMPUS_LNG = 79.0250;
+const MAX_RADIUS_METERS = 100;
+// Set this to false before live college deployment so the browser enforces the campus GPS boundary.
+const BYPASS_GEO_FOR_LOCAL_TESTING = true;
+
+const loginScreen = document.querySelector(&#x27;#loginScreen&#x27;);
+const loginForm = document.querySelector(&#x27;#loginForm&#x27;);
+const roleSelector = document.querySelector(&#x27;#roleSelector&#x27;);
+const loginName = document.querySelector(&#x27;#loginName&#x27;);
+const loginPassword = document.querySelector(&#x27;#loginPassword&#x27;);
+const loginIdentifier = document.querySelector(&#x27;#loginIdentifier&#x27;);
+const loginPasswordField = document.querySelector(&#x27;#loginPasswordField&#x27;);
+const loginIdentifierField = document.querySelector(&#x27;#loginIdentifierField&#x27;);
+const loginError = document.querySelector(&#x27;#loginError&#x27;);
+const dashboard = document.querySelector(&#x27;#dashboard&#x27;);
+const pageContent = document.querySelector(&#x27;#pageContent&#x27;);
+const mainNavigation = document.querySelector(&#x27;#mainNavigation&#x27;);
+const calendarButton = document.querySelector(&#x27;#calendarButton&#x27;);
+const logoutButton = document.querySelector(&#x27;#logoutButton&#x27;);
+const sessionBadge = document.querySelector(&#x27;#sessionBadge&#x27;);
+const notice = document.querySelector(&#x27;#notice&#x27;);
+const studentDialog = document.querySelector(&#x27;#studentDialog&#x27;);
+const studentForm = document.querySelector(&#x27;#studentForm&#x27;);
+const studentBranch = document.querySelector(&#x27;#studentBranch&#x27;);
+const leaveDialog = document.querySelector(&#x27;#leaveDialog&#x27;);
+const leaveForm = document.querySelector(&#x27;#leaveForm&#x27;);
+
+const branches = [
+  &#x27;Computer Science and Engineering&#x27;,
+  &#x27;Electrical Engineering&#x27;,
+  &#x27;Electrical (I.C.)&#x27;,
+  &#x27;Electronics Engineering&#x27;,
+  &#x27;Industrial Control&#x27;
+];
+
+let token = sessionStorage.getItem(&#x27;attendwiseToken&#x27;);
+let session = null;
+let currentPage = &#x27;dashboard&#x27;;
+let currentBranch = &#x27;&#x27;;
+let noticeTimer = null;
+let calendarFromDate = &#x27;&#x27;;
+let calendarToDate = &#x27;&#x27;;
+let calendarBranch = &#x27;&#x27;;
+
+// ================= 2. SHARED DISPLAY AND REQUEST HELPERS =================
+// Ask the browser for the current coordinates when a role needs location validation.
+function getBrowserLocation() {
+  return new Promise(function (resolve, reject) {
+    if (!navigator.geolocation) {
+      if (BYPASS_GEO_FOR_LOCAL_TESTING) {
+        resolve(null);
+      } else {
+        reject(new Error(&#x27;This browser does not support location access.&#x27;));
+      }
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(function (position) {
+      resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude
+      });
+    }, function () {
+      if (BYPASS_GEO_FOR_LOCAL_TESTING) {
+        resolve(null);
+      } else {
+        reject(new Error(&#x27;Allow location access to continue with attendance.&#x27;));
+      }
+    }, {
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 0
+    });
+  });
+}
+
+// Check the browser location using the same Haversine distance calculation as the server.
+function validateBrowserLocation(location) {
+  if (BYPASS_GEO_FOR_LOCAL_TESTING || !location) {
+    return;
+  }
+  const earthRadiusMeters = 6371000;
+  const latitudeDifference = (location.latitude - CAMPUS_LAT) * Math.PI / 180;
+  const longitudeDifference = (location.longitude - CAMPUS_LNG) * Math.PI / 180;
+  const campusLatitudeRadians = CAMPUS_LAT * Math.PI / 180;
+  const latitudeRadians = location.latitude * Math.PI / 180;
+  const haversineValue = Math.sin(latitudeDifference / 2) * Math.sin(latitudeDifference / 2)
+    + Math.cos(campusLatitudeRadians) * Math.cos(latitudeRadians)
+    * Math.sin(longitudeDifference / 2) * Math.sin(longitudeDifference / 2);
+  const distance = 2 * earthRadiusMeters * Math.asin(Math.sqrt(haversineValue));
+  if (distance &gt; MAX_RADIUS_METERS) {
+    throw new Error(&#x27;You are &#x27; + distance.toFixed(1) + &#x27; meters from campus. Attendance requires being within &#x27;
+      + MAX_RADIUS_METERS + &#x27; meters.&#x27;);
+  }
+}
+
+// Convert optional browser coordinates into the string fields accepted by the API.
+function getLocationFields(location) {
+  if (!location) {
+    return { latitude: &#x27;&#x27;, longitude: &#x27;&#x27; };
+  }
+  return {
+    latitude: String(location.latitude),
+    longitude: String(location.longitude)
+  };
+}
+
+// Escape server-provided values before placing them into HTML.
+function escapeHtml(value) {
+  return String(value == null ? &#x27;&#x27; : value).replace(/[&amp;&lt;&gt;&quot;&#x27;]/g, function (character) {
+    const replacements = {
+      &#x27;&amp;&#x27;: &#x27;&amp;amp;&#x27;,
+      &#x27;&lt;&#x27;: &#x27;&amp;lt;&#x27;,
+      &#x27;&gt;&#x27;: &#x27;&amp;gt;&#x27;,
+      &#x27;&quot;&#x27;: &#x27;&amp;quot;&#x27;,
+      &quot;&#x27;&quot;: &#x27;&amp;#39;&#x27;
+    };
+    return replacements[character];
+  });
+}
+
+// Show a short status message after a successful or failed action.
+function showNotice(message, isError) {
+  window.clearTimeout(noticeTimer);
+  notice.textContent = message;
+  notice.classList.toggle(&#x27;error&#x27;, Boolean(isError));
+  notice.hidden = false;
+  noticeTimer = window.setTimeout(function () {
+    notice.hidden = true;
+  }, 4500);
+}
+
+// Send JSON to the server and report non-success responses to the caller.
+async function requestJson(url, options, includeToken) {
+  const requestOptions = options || {};
+  const headers = Object.assign({ &#x27;Content-Type&#x27;: &#x27;application/json&#x27; }, requestOptions.headers || {});
+  if (includeToken !== false &amp;&amp; token) {
+    headers.Authorization = &#x27;Bearer &#x27; + token;
+  }
+  const response = await fetch(url, Object.assign({}, requestOptions, { headers: headers }));
+  let data = {};
+  try {
+    data = await response.json();
+  } catch (error) {
+    data = {};
+  }
+  if (!response.ok) {
+    const requestError = new Error(data.error || &#x27;The request could not be completed.&#x27;);
+    requestError.status = response.status;
+    throw requestError;
+  }
+  return data;
+}
+
+// Build the shared page heading with today&#x27;s local date.
+function renderWelcome(eyebrow, title, copy) {
+  const date = new Intl.DateTimeFormat(undefined, {
+    weekday: &#x27;short&#x27;,
+    month: &#x27;short&#x27;,
+    day: &#x27;numeric&#x27;,
+    year: &#x27;numeric&#x27;
+  }).format(new Date());
+  return &#x27;&lt;section class=&quot;welcome&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;&#x27; + escapeHtml(eyebrow)
+    + &#x27;&lt;/p&gt;&lt;h1&gt;&#x27; + escapeHtml(title) + &#x27;&lt;/h1&gt;&lt;p class=&quot;welcome-copy&quot;&gt;&#x27; + escapeHtml(copy)
+    + &#x27;&lt;/p&gt;&lt;/div&gt;&lt;div class=&quot;today-card&quot;&gt;&lt;span class=&quot;today-icon&quot; aria-hidden=&quot;true&quot;&gt;▦&lt;/span&gt;&#x27;
+    + &#x27;&lt;span&gt;&lt;small&gt;TODAY&lt;/small&gt;&lt;strong&gt;&#x27; + escapeHtml(date) + &#x27;&lt;/strong&gt;&lt;/span&gt;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// ================= 3. LOGIN AND ROLE VALIDATION =================
+// Ask only for the credentials required by the selected account type.
+function updateLoginFields() {
+  const selectedRole = roleSelector.value;
+  const isStudent = selectedRole === &#x27;student&#x27;;
+  loginPasswordField.hidden = isStudent;
+  loginIdentifierField.hidden = !isStudent;
+  loginPassword.required = !isStudent;
+  loginIdentifier.required = isStudent;
+  if (selectedRole === &#x27;admin&#x27;) {
+    loginName.placeholder = &#x27;Admin or Principal&#x27;;
+    loginPassword.placeholder = &#x27;Admin password&#x27;;
+  } else if (selectedRole === &#x27;teacher&#x27;) {
+    loginName.placeholder = &#x27;Your teacher name&#x27;;
+    loginPassword.placeholder = &#x27;Branch code, e.g. CSE355&#x27;;
+  } else {
+    loginName.placeholder = &#x27;Your student name&#x27;;
+    loginIdentifier.placeholder = &#x27;Roll number or enrollment number&#x27;;
+  }
+}
+
+// Return the signed-in user to the unified login screen.
+function showLogin(message) {
+  token = null;
+  session = null;
+  sessionStorage.removeItem(&#x27;attendwiseToken&#x27;);
+  dashboard.hidden = true;
+  loginScreen.hidden = false;
+  loginError.textContent = message || &#x27;&#x27;;
+  loginError.hidden = !message;
+  loginPassword.value = &#x27;&#x27;;
+  loginIdentifier.value = &#x27;&#x27;;
+}
+
+// Adjust tabs to the permissions of the signed-in account.
+function updateNavigation() {
+  const tabs = mainNavigation.querySelectorAll(&#x27;.nav-tab&#x27;);
+  tabs.forEach(function (tab) {
+    let visible = true;
+    const allowedRoles = tab.dataset.roles;
+    if (allowedRoles &amp;&amp; allowedRoles.split(&#x27;,&#x27;).indexOf(session.role) === -1) {
+      visible = false;
+    }
+    if (tab.dataset.branch &amp;&amp; session.role !== &#x27;admin&#x27; &amp;&amp; tab.dataset.branch !== session.branch) {
+      visible = false;
+    }
+    tab.hidden = !visible;
+  });
+}
+
+// Open the application shell for the authenticated user.
+function showDashboard(userSession) {
+  session = userSession;
+  loginScreen.hidden = true;
+  dashboard.hidden = false;
+  calendarButton.hidden = session.role !== &#x27;admin&#x27;;
+  sessionBadge.textContent = session.displayName + &#x27; · &#x27; + session.role;
+  updateNavigation();
+  document.title = &#x27;Attendwise | &#x27; + session.displayName;
+}
+
+// Submit the selected role&#x27;s credentials to the server.
+async function submitLogin(event) {
+  event.preventDefault();
+  const submitButton = loginForm.querySelector(&#x27;button[type=&quot;submit&quot;]&#x27;);
+  submitButton.disabled = true;
+  loginError.hidden = true;
+  const credentials = {
+    role: roleSelector.value,
+    name: loginName.value.trim(),
+    password: loginPassword.value,
+    identifier: loginIdentifier.value.trim()
+  };
+  try {
+    if (credentials.role === &#x27;teacher&#x27; || credentials.role === &#x27;student&#x27;) {
+      const location = await getBrowserLocation();
+      validateBrowserLocation(location);
+      Object.assign(credentials, getLocationFields(location));
+    }
+    const loggedInSession = await requestJson(&#x27;/api/login&#x27;, {
+      method: &#x27;POST&#x27;,
+      body: JSON.stringify(credentials)
+    }, false);
+    token = loggedInSession.token;
+    sessionStorage.setItem(&#x27;attendwiseToken&#x27;, token);
+    showDashboard(loggedInSession);
+    loginForm.reset();
+    updateLoginFields();
+    currentPage = &#x27;dashboard&#x27;;
+    selectActiveTab(&#x27;dashboard&#x27;, &#x27;&#x27;);
+    await renderCurrentPage();
+  } catch (error) {
+    loginError.textContent = error.message;
+    loginError.hidden = false;
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+// Revoke the server session when possible, then clear the browser session.
+async function logout() {
+  let message = &#x27;&#x27;;
+  if (token) {
+    try {
+      await requestJson(&#x27;/api/logout&#x27;, { method: &#x27;POST&#x27; });
+    } catch (error) {
+      message = error.status === 401 ? &#x27;Your session expired. Please sign in again.&#x27; : &#x27;Signed out locally; the server could not be reached.&#x27;;
+    }
+  }
+  showLogin(message);
+}
+
+// ================= 4. NAVIGATION AND PAGE RENDERING =================
+// Keep the selected tab and route state in sync.
+function selectActiveTab(page, branch) {
+  const tabs = mainNavigation.querySelectorAll(&#x27;.nav-tab&#x27;);
+  tabs.forEach(function (tab) {
+    const isActive = tab.dataset.page === page
+      &amp;&amp; (page !== &#x27;branch&#x27; || tab.dataset.branch === branch);
+    tab.classList.toggle(&#x27;active&#x27;, isActive);
+  });
+  calendarButton.classList.toggle(&#x27;active&#x27;, page === &#x27;calendar&#x27;);
+}
+
+// Route clicks to a role-appropriate dashboard, directory, attendance, or branch.
+async function navigateTo(page, branch) {
+  currentPage = page;
+  currentBranch = branch || &#x27;&#x27;;
+  selectActiveTab(currentPage, currentBranch);
+  await renderCurrentPage();
+}
+
+// Render the selected view and display server failures instead of hiding them.
+async function renderCurrentPage() {
+  pageContent.innerHTML = &#x27;&lt;div class=&quot;empty-state&quot;&gt;Loading college records...&lt;/div&gt;&#x27;;
+  try {
+    if (currentPage === &#x27;admin&#x27;) {
+      await renderAdminPage();
+    } else if (currentPage === &#x27;calendar&#x27;) {
+      await renderCalendarPage();
+    } else if (currentPage === &#x27;attendance&#x27;) {
+      await renderAttendancePage();
+    } else if (currentPage === &#x27;branch&#x27;) {
+      await renderBranchPage(currentBranch);
+    } else {
+      await renderHomePage();
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+      return;
+    }
+    pageContent.innerHTML = &#x27;&lt;div class=&quot;notice error&quot;&gt;&#x27; + escapeHtml(error.message) + &#x27;&lt;/div&gt;&#x27;;
+  }
+}
+
+// Load the navigation dashboard and current user&#x27;s profile.
+async function renderHomePage() {
+  const students = await requestJson(&#x27;/api/students&#x27;);
+  const studentProfile = session.role === &#x27;student&#x27; &amp;&amp; students.length ? students[0] : null;
+  let leaveApplications = [];
+  if (session.role === &#x27;student&#x27; || session.role === &#x27;teacher&#x27;) {
+    leaveApplications = await requestJson(&#x27;/api/leaves&#x27;);
+  }
+  const attendanceHint = session.role === &#x27;student&#x27;
+    ? &#x27;Your personal attendance record and profile.&#x27;
+    : &#x27;Manage attendance and student records for your assigned branch.&#x27;;
+  let statsMarkup = &#x27;&lt;div class=&quot;stats-grid&quot;&gt;&#x27;;
+  if (studentProfile) {
+    const standing = studentProfile.attendancePercentage &lt; 75 ? &#x27;Below 75%&#x27; : &#x27;On track&#x27;;
+    statsMarkup += statCard(&#x27;Attendance&#x27;, studentProfile.attendancePercentage + &#x27;%&#x27;, standing);
+    statsMarkup += statCard(&#x27;Days present&#x27;, studentProfile.presentDays, &#x27;Present days&#x27;);
+    statsMarkup += statCard(&#x27;Days recorded&#x27;, studentProfile.totalDays, &#x27;Attendance records&#x27;);
+    statsMarkup += statCard(&#x27;Branch&#x27;, studentProfile.branch, &#x27;Your assigned branch&#x27;);
+  } else {
+    statsMarkup += statCard(&#x27;Students in view&#x27;, students.length, session.role === &#x27;admin&#x27; ? &#x27;College directory&#x27; : session.branch);
+    statsMarkup += statCard(&#x27;Your role&#x27;, session.role, session.branch || &#x27;College-wide access&#x27;);
+    statsMarkup += statCard(&#x27;Branch code&#x27;, session.branchCode || &#x27;—&#x27;, session.role === &#x27;admin&#x27; ? &#x27;Principal access&#x27; : &#x27;Assigned branch&#x27;);
+    statsMarkup += statCard(&#x27;Branches&#x27;, branches.length, &#x27;College-wide capacity across five branches&#x27;);
+  }
+  statsMarkup += &#x27;&lt;/div&gt;&#x27;;
+  const identity = session.role === &#x27;student&#x27;
+    ? &#x27;Roll number: &#x27; + session.username + (session.enrollmentNo ? &#x27; · Enrollment: &#x27; + session.enrollmentNo : &#x27;&#x27;)
+    : session.role === &#x27;admin&#x27; ? &#x27;Administrator / Principal&#x27; : &#x27;Login ID: &#x27; + session.loginId;
+  let rolePanelMarkup = &#x27;&#x27;;
+  if (studentProfile) {
+    const isMarked = studentProfile.todayStatus === &#x27;present&#x27;;
+    const hasAttendance = studentProfile.todayStatus !== null;
+    const attendanceStatus = isMarked ? &#x27;Marked (Present)&#x27; : hasAttendance ? &#x27;Marked (Absent)&#x27; : &#x27;Not Marked yet&#x27;;
+    rolePanelMarkup = &#x27;&lt;section class=&quot;content-card self-attendance-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&#x27;
+      + &#x27;&lt;p class=&quot;eyebrow&quot;&gt;STUDENT SELF-ATTENDANCE&lt;/p&gt;&lt;h2&gt;Today\&#x27;s attendance&lt;/h2&gt;&#x27;
+      + &#x27;&lt;p class=&quot;section-copy&quot;&gt;Enter the daily code shared by your assigned branch teacher.&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;&#x27;
+      + &#x27;&lt;div class=&quot;self-attendance-body&quot;&gt;&lt;div class=&quot;attendance-status-banner &#x27;
+      + (isMarked ? &#x27;present&#x27; : hasAttendance ? &#x27;absent&#x27; : &#x27;not-marked&#x27;) + &#x27;&quot; role=&quot;status&quot;&gt;&lt;strong&gt;&#x27; + attendanceStatus + &#x27;&lt;/strong&gt;&#x27;
+      + &#x27;&lt;span&gt;&#x27; + (hasAttendance ? &#x27;Your attendance has been recorded for today.&#x27; : &#x27;Your attendance has not been recorded for today.&#x27;) + &#x27;&lt;/span&gt;&lt;/div&gt;&#x27;
+      + (hasAttendance ? &#x27;&#x27; : &#x27;&lt;form id=&quot;selfAttendanceForm&quot; class=&quot;self-attendance-form&quot;&gt;&#x27;
+        + &#x27;&lt;label class=&quot;form-field&quot;&gt;Teacher daily branch code&lt;input name=&quot;dailyCode&quot; required maxlength=&quot;12&quot; autocomplete=&quot;one-time-code&quot; placeholder=&quot;Enter today\&#x27;s code&quot;&gt;&lt;/label&gt;&#x27;
+        + &#x27;&lt;button class=&quot;primary-button&quot; type=&quot;submit&quot;&gt;Submit attendance&lt;/button&gt;&lt;/form&gt;&#x27;) + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+    rolePanelMarkup += renderStudentLeaveApplications(leaveApplications);
+  } else if (session.role === &#x27;teacher&#x27;) {
+    rolePanelMarkup = renderTeacherDailyCode();
+    rolePanelMarkup += renderTeacherLeaveApplications(leaveApplications);
+  }
+  pageContent.innerHTML = renderWelcome(&#x27;COLLEGE ATTENDANCE ERP&#x27;, &#x27;Welcome, &#x27; + session.displayName, attendanceHint)
+    + statsMarkup
+    + rolePanelMarkup
+    + &#x27;&lt;section class=&quot;profile-card&quot;&gt;&lt;span class=&quot;profile-avatar&quot;&gt;&#x27; + escapeHtml(initials(session.displayName))
+    + &#x27;&lt;/span&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;SIGNED-IN PROFILE&lt;/p&gt;&lt;h2&gt;&#x27; + escapeHtml(session.displayName)
+    + &#x27;&lt;/h2&gt;&lt;p class=&quot;profile-meta&quot;&gt;&#x27; + escapeHtml(identity) + &#x27;&lt;/p&gt;&lt;/div&gt;&lt;/section&gt;&#x27;
+    + &#x27;&lt;p class=&quot;page-footnote&quot;&gt;Student and attendance records are persisted by the college server.&lt;/p&gt;&#x27;;
+}
+
+// Create a simple summary card.
+function statCard(label, value, note) {
+  return &#x27;&lt;article class=&quot;stat-card&quot;&gt;&lt;span class=&quot;stat-label&quot;&gt;&#x27; + escapeHtml(label)
+    + &#x27;&lt;/span&gt;&lt;strong class=&quot;stat-value&quot;&gt;&#x27; + escapeHtml(value)
+    + &#x27;&lt;/strong&gt;&lt;span class=&quot;stat-note&quot;&gt;&#x27; + escapeHtml(note) + &#x27;&lt;/span&gt;&lt;/article&gt;&#x27;;
+}
+
+// Display the teacher&#x27;s branch code prominently for the current date.
+function renderTeacherDailyCode() {
+  return &#x27;&lt;section class=&quot;daily-code-card&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;TODAY\&#x27;S CLASS CODE&lt;/p&gt;&#x27;
+    + &#x27;&lt;h2&gt;Share this code with your students&lt;/h2&gt;&lt;p class=&quot;section-copy&quot;&gt;Code rotates automatically each date.&lt;/p&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;strong class=&quot;daily-code-value&quot;&gt;&#x27; + escapeHtml(session.dailyCode || &#x27;Unavailable&#x27;) + &#x27;&lt;/strong&gt;&lt;/section&gt;&#x27;;
+}
+
+// Show each student&#x27;s leave request and its current review status.
+function renderStudentLeaveApplications(leaveApplications) {
+  let requestCards = &#x27;&#x27;;
+  for (const application of leaveApplications) {
+    const statusClass = application.status.toLowerCase();
+    const statusText = application.status === &#x27;Approved&#x27;
+      ? &#x27;Leave Approved&#x27;
+      : application.status === &#x27;Rejected&#x27; ? &#x27;Leave Rejected&#x27; : &#x27;Pending Teacher Approval&#x27;;
+    requestCards += &#x27;&lt;article class=&quot;leave-request-card&quot;&gt;&lt;h3&gt;&#x27; + escapeHtml(application.fromDate)
+      + &#x27; to &#x27; + escapeHtml(application.toDate) + &#x27;&lt;/h3&gt;&lt;p&gt;&#x27; + escapeHtml(application.reason)
+      + &#x27;&lt;/p&gt;&lt;span class=&quot;leave-status-banner &#x27; + statusClass + &#x27;&quot;&gt;&#x27; + statusText + &#x27;&lt;/span&gt;&lt;/article&gt;&#x27;;
+  }
+  return &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;LEAVE / CHHUTI&lt;/p&gt;&#x27;
+    + &#x27;&lt;h2&gt;Leave applications&lt;/h2&gt;&lt;p class=&quot;section-copy&quot;&gt;Your branch teacher reviews each request.&lt;/p&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;button class=&quot;primary-button&quot; type=&quot;button&quot; data-action=&quot;open-leave&quot;&gt;Leave / Chhuti&lt;/button&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;leave-request-list&quot;&gt;&#x27; + (requestCards || &#x27;&lt;div class=&quot;empty-state&quot;&gt;You have not submitted a leave application yet.&lt;/div&gt;&#x27;)
+    + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// Show only the current teacher&#x27;s branch requests and review controls.
+function renderTeacherLeaveApplications(leaveApplications) {
+  let requestCards = &#x27;&#x27;;
+  for (const application of leaveApplications) {
+    const statusClass = application.status.toLowerCase();
+    let actions = &#x27;&#x27;;
+    if (application.status === &#x27;Pending&#x27;) {
+      actions = &#x27;&lt;div class=&quot;leave-request-actions&quot;&gt;&lt;button class=&quot;small-button&quot; type=&quot;button&quot; data-action=&quot;review-leave&quot; data-leave-id=&quot;&#x27;
+        + escapeHtml(application.leaveId) + &#x27;&quot; data-status=&quot;Approved&quot;&gt;Accept&lt;/button&gt;&#x27;
+        + &#x27;&lt;button class=&quot;small-button danger&quot; type=&quot;button&quot; data-action=&quot;review-leave&quot; data-leave-id=&quot;&#x27;
+        + escapeHtml(application.leaveId) + &#x27;&quot; data-status=&quot;Rejected&quot;&gt;Reject&lt;/button&gt;&lt;/div&gt;&#x27;;
+    }
+    requestCards += &#x27;&lt;article class=&quot;leave-request-card&quot;&gt;&lt;h3&gt;&#x27; + escapeHtml(application.studentName)
+      + &#x27; · &#x27; + escapeHtml(application.rollNo) + &#x27;&lt;/h3&gt;&lt;p&gt;Enrollment: &#x27; + escapeHtml(application.enrollmentNo)
+      + &#x27;&lt;/p&gt;&lt;p&gt;Leave dates: &#x27; + escapeHtml(application.fromDate) + &#x27; to &#x27; + escapeHtml(application.toDate)
+      + &#x27;&lt;/p&gt;&lt;p&gt;Reason: &#x27; + escapeHtml(application.reason) + &#x27;&lt;/p&gt;&lt;span class=&quot;leave-status-banner &#x27;
+      + statusClass + &#x27;&quot;&gt;&#x27; + escapeHtml(application.status) + &#x27;&lt;/span&gt;&#x27; + actions + &#x27;&lt;/article&gt;&#x27;;
+  }
+  return &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;BRANCH REQUESTS&lt;/p&gt;&#x27;
+    + &#x27;&lt;h2&gt;Leave / Chhuti applications&lt;/h2&gt;&lt;p class=&quot;section-copy&quot;&gt;Only requests from your assigned branch are shown.&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;leave-request-list&quot;&gt;&#x27; + (requestCards || &#x27;&lt;div class=&quot;empty-state&quot;&gt;No leave applications are waiting for your branch.&lt;/div&gt;&#x27;)
+    + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// Make readable initials for student and staff profile blocks.
+function initials(name) {
+  const parts = String(name || &#x27;&#x27;).trim().split(/\s+/);
+  let result = &#x27;&#x27;;
+  for (let index = 0; index &lt; parts.length &amp;&amp; index &lt; 2; index++) {
+    if (parts[index]) {
+      result += parts[index].charAt(0).toUpperCase();
+    }
+  }
+  return result || &#x27;U&#x27;;
+}
+
+// ================= 5. ADMIN DIRECTORY AND BRANCH PAGES =================
+// Show the complete student and teacher directories to administrators.
+async function renderAdminPage() {
+  const students = await requestJson(&#x27;/api/students&#x27;);
+  const teachers = await requestJson(&#x27;/api/teachers&#x27;);
+  let studentRows = &#x27;&#x27;;
+  for (const student of students) {
+    studentRows += studentDirectoryRow(student, true);
+  }
+  let teacherRows = &#x27;&#x27;;
+  for (const teacher of teachers) {
+    teacherRows += &#x27;&lt;tr&gt;&lt;td&gt;&#x27; + escapeHtml(teacher.teacherName) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27;
+      + escapeHtml(teacher.loginId) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(teacher.branchCode)
+      + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(teacher.branch) + &#x27;&lt;/td&gt;&lt;/tr&gt;&#x27;;
+  }
+  pageContent.innerHTML = renderWelcome(&#x27;ADMINISTRATION&#x27;, &#x27;Admin / Principal directory&#x27;,
+    &#x27;View every student and the assigned teacher credentials for all five branches.&#x27;)
+    + &#x27;&lt;section class=&quot;profile-card&quot;&gt;&lt;span class=&quot;profile-avatar&quot;&gt;&#x27; + escapeHtml(initials(session.displayName))
+    + &#x27;&lt;/span&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;ADMIN / PRINCIPAL PROFILE&lt;/p&gt;&lt;h2&gt;&#x27; + escapeHtml(session.displayName)
+    + &#x27;&lt;/h2&gt;&lt;p class=&quot;profile-meta&quot;&gt;College-wide student and branch administration&lt;/p&gt;&lt;/div&gt;&lt;/section&gt;&#x27;
+    + &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;ALL STUDENTS&lt;/p&gt;&lt;h2&gt;Student directory&lt;/h2&gt;&#x27;
+    + &#x27;&lt;p class=&quot;section-copy&quot;&gt;Roll number, enrollment number, name, and assigned branch.&lt;/p&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;button class=&quot;primary-button&quot; type=&quot;button&quot; data-action=&quot;add-student&quot;&gt;＋ Add student&lt;/button&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;ROLL NO&lt;/th&gt;&lt;th&gt;ENROLLMENT NO&lt;/th&gt;&lt;th&gt;NAME&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&lt;th&gt;ACTION&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27;
+    + &#x27;&lt;tbody&gt;&#x27; + studentRows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27; + (students.length ? &#x27;&#x27; : &#x27;&lt;div class=&quot;empty-state&quot;&gt;No students are enrolled yet.&lt;/div&gt;&#x27;) + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;
+    + &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;TEACHER ACCESS&lt;/p&gt;&lt;h2&gt;Teacher directory&lt;/h2&gt;&#x27;
+    + &#x27;&lt;p class=&quot;section-copy&quot;&gt;Branch login IDs and the branch codes used as teacher passwords.&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;TEACHER&lt;/th&gt;&lt;th&gt;LOGIN ID&lt;/th&gt;&lt;th&gt;BRANCH CODE&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27;
+    + &#x27;&lt;tbody&gt;&#x27; + teacherRows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// Show only the selected branch roster and its assigned teacher profile.
+async function renderBranchPage(branch) {
+  if (!branch) {
+    throw new Error(&#x27;Choose a branch to view its records.&#x27;);
+  }
+  const teachers = await requestJson(&#x27;/api/teachers?branch=&#x27; + encodeURIComponent(branch));
+  const students = await requestJson(&#x27;/api/students?branch=&#x27; + encodeURIComponent(branch));
+  const teacher = teachers.length ? teachers[0] : null;
+  let rows = &#x27;&#x27;;
+  for (const student of students) {
+    rows += studentDirectoryRow(student, session.role === &#x27;admin&#x27; || session.role === &#x27;teacher&#x27;);
+  }
+  const teacherProfile = teacher
+    ? &#x27;&lt;section class=&quot;profile-card&quot;&gt;&lt;span class=&quot;profile-avatar&quot;&gt;&#x27; + escapeHtml(initials(teacher.teacherName))
+      + &#x27;&lt;/span&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;ASSIGNED BRANCH TEACHER&lt;/p&gt;&lt;h2&gt;&#x27; + escapeHtml(teacher.teacherName)
+      + &#x27;&lt;/h2&gt;&lt;p class=&quot;profile-meta&quot;&gt;&#x27; + escapeHtml(teacher.loginId) + &#x27; · &#x27; + escapeHtml(teacher.branchCode) + &#x27;&lt;/p&gt;&lt;/div&gt;&lt;/section&gt;&#x27;
+    : &#x27;&lt;section class=&quot;profile-card&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;ASSIGNED BRANCH TEACHER&lt;/p&gt;&lt;p class=&quot;profile-meta&quot;&gt;No teacher profile is configured for this branch.&lt;/p&gt;&lt;/div&gt;&lt;/section&gt;&#x27;;
+  const addButton = session.role === &#x27;admin&#x27; || session.role === &#x27;teacher&#x27;
+    ? &#x27;&lt;button class=&quot;primary-button&quot; type=&quot;button&quot; data-action=&quot;add-student&quot;&gt;＋ Add student&lt;/button&gt;&#x27; : &#x27;&#x27;;
+  pageContent.innerHTML = renderWelcome(&#x27;BRANCH ROSTER&#x27;, branch, &#x27;This page contains only students assigned to this branch.&#x27;)
+    + teacherProfile
+    + &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;BRANCH STUDENTS&lt;/p&gt;&lt;h2&gt;&#x27; + escapeHtml(branch)
+    + &#x27;&lt;/h2&gt;&lt;p class=&quot;section-copy&quot;&gt;&#x27; + students.length + &#x27; enrolled student(s).&lt;/p&gt;&lt;/div&gt;&#x27; + addButton + &#x27;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;ROLL NO&lt;/th&gt;&lt;th&gt;ENROLLMENT NO&lt;/th&gt;&lt;th&gt;NAME&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&#x27;
+    + (session.role === &#x27;admin&#x27; || session.role === &#x27;teacher&#x27; ? &#x27;&lt;th&gt;ACTION&lt;/th&gt;&#x27; : &#x27;&#x27;)
+    + &#x27;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&#x27; + rows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27;
+    + (students.length ? &#x27;&#x27; : &#x27;&lt;div class=&quot;empty-state&quot;&gt;No students are enrolled in this branch.&lt;/div&gt;&#x27;) + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// Render one student row and include delete controls only for authorized roles.
+function studentDirectoryRow(student, canRemove) {
+  const removeCell = canRemove
+    ? &#x27;&lt;td&gt;&lt;button class=&quot;small-button danger&quot; type=&quot;button&quot; data-action=&quot;remove-student&quot; data-roll=&quot;&#x27; + escapeHtml(student.rollNo) + &#x27;&quot;&gt;Remove&lt;/button&gt;&lt;/td&gt;&#x27;
+    : &#x27;&#x27;;
+  return &#x27;&lt;tr&gt;&lt;td&gt;&#x27; + escapeHtml(student.rollNo) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(student.enrollmentNo)
+    + &#x27;&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;student-cell&quot;&gt;&lt;span class=&quot;avatar&quot;&gt;&#x27; + escapeHtml(initials(student.name))
+    + &#x27;&lt;/span&gt;&lt;span class=&quot;student-name&quot;&gt;&#x27; + escapeHtml(student.name) + &#x27;&lt;/span&gt;&lt;/span&gt;&lt;/td&gt;&lt;td&gt;&#x27;
+    + escapeHtml(student.branch) + &#x27;&lt;/td&gt;&#x27; + removeCell + &#x27;&lt;/tr&gt;&#x27;;
+}
+
+// ================= 6. TEACHER ATTENDANCE =================
+// Load attendance for the teacher&#x27;s own branch (or a full admin-selected roster).
+async function renderAttendancePage() {
+  const branch = session.role === &#x27;teacher&#x27; ? session.branch : &#x27;&#x27;;
+  const query = branch ? &#x27;?branch=&#x27; + encodeURIComponent(branch) : &#x27;&#x27;;
+  const students = await requestJson(&#x27;/api/students&#x27; + query);
+  let teacherAttendanceMarkup = &#x27;&#x27;;
+  if (session.role === &#x27;admin&#x27;) {
+    const teacherRecords = await requestJson(&#x27;/api/teacher-attendance&#x27;);
+    let teacherRows = &#x27;&#x27;;
+    for (const record of teacherRecords) {
+      teacherRows += &#x27;&lt;tr&gt;&lt;td&gt;&#x27; + escapeHtml(record.teacherName) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27;
+        + escapeHtml(record.teacherLoginId) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.branch)
+        + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.date) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.loginTime) + &#x27;&lt;/td&gt;&lt;/tr&gt;&#x27;;
+    }
+    teacherAttendanceMarkup = &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&#x27;
+      + &#x27;&lt;p class=&quot;eyebrow&quot;&gt;TEACHER CHECK-INS&lt;/p&gt;&lt;h2&gt;Daily teacher attendance&lt;/h2&gt;&#x27;
+      + &#x27;&lt;p class=&quot;section-copy&quot;&gt;Automatic check-ins include the date and first login time for each day.&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;&#x27;
+      + &#x27;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;TEACHER&lt;/th&gt;&lt;th&gt;LOGIN ID&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&lt;th&gt;DATE&lt;/th&gt;&lt;th&gt;LOGIN TIME&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27;
+      + &#x27;&lt;tbody&gt;&#x27; + teacherRows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27;
+      + (teacherRecords.length ? &#x27;&#x27; : &#x27;&lt;div class=&quot;empty-state&quot;&gt;No teacher check-ins have been recorded yet.&lt;/div&gt;&#x27;) + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+  }
+  let rows = &#x27;&#x27;;
+  let present = 0;
+  let absent = 0;
+  let shortage = 0;
+  for (const student of students) {
+    const percentage = student.attendancePercentage;
+    const todayStatus = student.todayStatus;
+    if (todayStatus === &#x27;present&#x27;) {
+      present++;
+    } else if (todayStatus === &#x27;absent&#x27;) {
+      absent++;
+    }
+    if (percentage &lt; 75) {
+      shortage++;
+    }
+    rows += &#x27;&lt;tr&gt;&lt;td&gt;&lt;span class=&quot;student-cell&quot;&gt;&lt;span class=&quot;avatar&quot;&gt;&#x27; + escapeHtml(initials(student.name))
+      + &#x27;&lt;/span&gt;&lt;span class=&quot;student-name&quot;&gt;&#x27; + escapeHtml(student.name) + &#x27;&lt;/span&gt;&lt;/span&gt;&lt;/td&gt;&lt;td&gt;&#x27;
+      + escapeHtml(student.rollNo) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(student.branch) + &#x27;&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;badge&#x27;
+      + (percentage &lt; 75 ? &#x27; low&#x27; : &#x27;&#x27;) + &#x27;&quot;&gt;&#x27; + percentage + &#x27;% (&#x27; + student.presentDays + &#x27;/&#x27; + student.totalDays + &#x27;)&lt;/span&gt;&lt;/td&gt;&#x27;
+      + &#x27;&lt;td&gt;&#x27; + (todayStatus ? escapeHtml(todayStatus) : &#x27;&lt;span class=&quot;muted-cell&quot;&gt;Not marked&lt;/span&gt;&#x27;) + &#x27;&lt;/td&gt;&#x27;
+      + &#x27;&lt;td&gt;&lt;div class=&quot;mark-actions&quot;&gt;&lt;button class=&quot;mark-button&#x27; + (todayStatus === &#x27;present&#x27; ? &#x27; active present&#x27; : &#x27;&#x27;)
+      + &#x27;&quot; type=&quot;button&quot; data-action=&quot;mark-attendance&quot; data-roll=&quot;&#x27; + escapeHtml(student.rollNo) + &#x27;&quot; data-status=&quot;present&quot;&gt;Present&lt;/button&gt;&#x27;
+      + &#x27;&lt;button class=&quot;mark-button absent&#x27; + (todayStatus === &#x27;absent&#x27; ? &#x27; active absent&#x27; : &#x27;&#x27;)
+      + &#x27;&quot; type=&quot;button&quot; data-action=&quot;mark-attendance&quot; data-roll=&quot;&#x27; + escapeHtml(student.rollNo) + &#x27;&quot; data-status=&quot;absent&quot;&gt;Absent&lt;/button&gt;&lt;/div&gt;&lt;/td&gt;&lt;/tr&gt;&#x27;;
+  }
+  pageContent.innerHTML = renderWelcome(&#x27;ATTENDANCE REGISTER&#x27;, &#x27;Teacher attendance&#x27;,
+    branch ? &#x27;Mark and review attendance for &#x27; + branch + &#x27;.&#x27; : &#x27;College-wide attendance register for administrators.&#x27;)
+    + (session.role === &#x27;teacher&#x27; ? renderTeacherDailyCode() : &#x27;&#x27;)
+    + &#x27;&lt;div class=&quot;stats-grid&quot;&gt;&#x27; + statCard(&#x27;Students&#x27;, students.length, branch || &#x27;All branches&#x27;)
+    + statCard(&#x27;Present today&#x27;, present, &#x27;Attendance marked present&#x27;) + statCard(&#x27;Absent today&#x27;, absent, &#x27;Attendance marked absent&#x27;)
+    + statCard(&#x27;Below 75%&#x27;, shortage, &#x27;Attendance shortage&#x27;) + &#x27;&lt;/div&gt;&#x27;
+    + &#x27;&lt;section class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&lt;p class=&quot;eyebrow&quot;&gt;ATTENDANCE REGISTER&lt;/p&gt;&lt;h2&gt;&#x27; + escapeHtml(branch || &#x27;All branches&#x27;)
+    + &#x27;&lt;/h2&gt;&lt;p class=&quot;section-copy&quot;&gt;Mark attendance for today. Teachers can update their assigned branch only.&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;STUDENT&lt;/th&gt;&lt;th&gt;ROLL NO&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&lt;th&gt;ATTENDANCE&lt;/th&gt;&lt;th&gt;TODAY&lt;/th&gt;&lt;th&gt;MARK&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&#x27;
+    + &#x27;&lt;tbody&gt;&#x27; + rows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27; + (students.length ? &#x27;&#x27; : &#x27;&lt;div class=&quot;empty-state&quot;&gt;No students are available for this attendance view.&lt;/div&gt;&#x27;) + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;
+    + teacherAttendanceMarkup;
+}
+
+// ================= 7. LEAVE APPLICATIONS AND ADMIN CALENDAR =================
+// Load the selected six-month attendance history and build its printable report.
+async function renderCalendarPage() {
+  const query = new URLSearchParams();
+  if (calendarFromDate) {
+    query.set(&#x27;from&#x27;, calendarFromDate);
+  }
+  if (calendarToDate) {
+    query.set(&#x27;to&#x27;, calendarToDate);
+  }
+  if (calendarBranch) {
+    query.set(&#x27;branch&#x27;, calendarBranch);
+  }
+  const calendarData = await requestJson(&#x27;/api/calendar?&#x27; + query.toString());
+  if (!calendarFromDate) {
+    calendarFromDate = calendarData.fromDate;
+  }
+  if (!calendarToDate) {
+    calendarToDate = calendarData.toDate;
+  }
+
+  let branchOptions = &#x27;&lt;option value=&quot;&quot;&gt;All branches&lt;/option&gt;&#x27;;
+  for (const branch of branches) {
+    branchOptions += &#x27;&lt;option value=&quot;&#x27; + escapeHtml(branch) + &#x27;&quot;&#x27;
+      + (calendarBranch === branch ? &#x27; selected&#x27; : &#x27;&#x27;) + &#x27;&gt;&#x27; + escapeHtml(branch) + &#x27;&lt;/option&gt;&#x27;;
+  }
+  let rows = &#x27;&#x27;;
+  for (const record of calendarData.records) {
+    rows += &#x27;&lt;tr&gt;&lt;td&gt;&#x27; + escapeHtml(record.date) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.rollNo)
+      + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.enrollmentNo) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.name)
+      + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.branch) + &#x27;&lt;/td&gt;&lt;td&gt;&#x27; + escapeHtml(record.status) + &#x27;&lt;/td&gt;&lt;/tr&gt;&#x27;;
+  }
+
+  pageContent.innerHTML = renderWelcome(&#x27;ADMIN REPORTS&#x27;, &#x27;Attendance calendar&#x27;,
+    &#x27;Review student attendance from the last six months by branch and date.&#x27;)
+    + &#x27;&lt;section id=&quot;calendarReport&quot; class=&quot;content-card&quot;&gt;&lt;div class=&quot;card-heading&quot;&gt;&lt;div&gt;&#x27;
+    + &#x27;&lt;p class=&quot;eyebrow&quot;&gt;SIX-MONTH HISTORY&lt;/p&gt;&lt;h2&gt;Attendance history report&lt;/h2&gt;&#x27;
+    + &#x27;&lt;p class=&quot;section-copy&quot;&gt;&#x27; + escapeHtml(calendarData.fromDate) + &#x27; to &#x27; + escapeHtml(calendarData.toDate) + &#x27;&lt;/p&gt;&#x27;
+    + &#x27;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;calendar-controls&quot;&gt;&lt;form id=&quot;calendarFilterForm&quot; class=&quot;calendar-filters&quot;&gt;&#x27;
+    + &#x27;&lt;label class=&quot;form-field&quot;&gt;From&lt;input name=&quot;fromDate&quot; type=&quot;date&quot; min=&quot;&#x27; + escapeHtml(calendarFromDate)
+    + &#x27;&quot; max=&quot;&#x27; + escapeHtml(calendarToDate) + &#x27;&quot; value=&quot;&#x27; + escapeHtml(calendarFromDate) + &#x27;&quot; required&gt;&lt;/label&gt;&#x27;
+    + &#x27;&lt;label class=&quot;form-field&quot;&gt;To&lt;input name=&quot;toDate&quot; type=&quot;date&quot; min=&quot;&#x27; + escapeHtml(calendarFromDate)
+    + &#x27;&quot; max=&quot;&#x27; + escapeHtml(calendarToDate) + &#x27;&quot; value=&quot;&#x27; + escapeHtml(calendarToDate) + &#x27;&quot; required&gt;&lt;/label&gt;&#x27;
+    + &#x27;&lt;label class=&quot;form-field&quot;&gt;Branch&lt;select name=&quot;branch&quot;&gt;&#x27; + branchOptions + &#x27;&lt;/select&gt;&lt;/label&gt;&#x27;
+    + &#x27;&lt;button class=&quot;primary-button&quot; type=&quot;submit&quot;&gt;Apply filters&lt;/button&gt;&lt;/form&gt;&#x27;
+    + &#x27;&lt;div class=&quot;calendar-actions&quot;&gt;&lt;button class=&quot;secondary-button&quot; type=&quot;button&quot; data-action=&quot;download-calendar&quot;&gt;Download PDF Report&lt;/button&gt;&#x27;
+    + &#x27;&lt;button class=&quot;small-button danger&quot; type=&quot;button&quot; data-action=&quot;delete-old-records&quot;&gt;Delete Old Records&lt;/button&gt;&lt;/div&gt;&#x27;
+    + &#x27;&lt;/div&gt;&lt;div class=&quot;table-wrap&quot;&gt;&lt;table class=&quot;calendar-table&quot;&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;DATE&lt;/th&gt;&lt;th&gt;ROLL NO&lt;/th&gt;&#x27;
+    + &#x27;&lt;th&gt;ENROLLMENT NO&lt;/th&gt;&lt;th&gt;STUDENT&lt;/th&gt;&lt;th&gt;BRANCH&lt;/th&gt;&lt;th&gt;STATUS&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&#x27;
+    + rows + &#x27;&lt;/tbody&gt;&lt;/table&gt;&#x27; + (rows ? &#x27;&#x27; : &#x27;&lt;div class=&quot;empty-state&quot;&gt;No attendance records match these filters.&lt;/div&gt;&#x27;)
+    + &#x27;&lt;/div&gt;&lt;/section&gt;&#x27;;
+}
+
+// Open the leave form with the signed-in student&#x27;s identity and branch.
+function openLeaveDialog() {
+  leaveForm.reset();
+  document.querySelector(&#x27;#leaveStudentName&#x27;).value = session.displayName;
+  document.querySelector(&#x27;#leaveStudentIdentifier&#x27;).value = session.username + &#x27; / &#x27; + session.enrollmentNo;
+  document.querySelector(&#x27;#leaveStudentBranch&#x27;).value = session.branch;
+  leaveDialog.showModal();
+}
+
+// Save the student&#x27;s leave request and refresh their status list.
+async function submitLeaveApplication(event) {
+  event.preventDefault();
+  const submitButton = leaveForm.querySelector(&#x27;button[type=&quot;submit&quot;]&#x27;);
+  submitButton.disabled = true;
+  const fields = new FormData(leaveForm);
+  try {
+    await requestJson(&#x27;/api/leaves&#x27;, {
+      method: &#x27;POST&#x27;,
+      body: JSON.stringify({
+        fromDate: fields.get(&#x27;fromDate&#x27;),
+        toDate: fields.get(&#x27;toDate&#x27;),
+        reason: fields.get(&#x27;reason&#x27;)
+      })
+    });
+    leaveDialog.close();
+    showNotice(&#x27;Leave application submitted to your branch teacher.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+// Save a branch teacher&#x27;s decision and show the updated application status.
+async function reviewLeaveApplication(leaveId, status) {
+  try {
+    await requestJson(&#x27;/api/leaves?leaveId=&#x27; + encodeURIComponent(leaveId), {
+      method: &#x27;PUT&#x27;,
+      body: JSON.stringify({ status: status })
+    });
+    showNotice(status === &#x27;Approved&#x27; ? &#x27;Leave Approved.&#x27; : &#x27;Leave Rejected.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  }
+}
+
+// Ask for confirmation before removing attendance records older than six months.
+async function deleteOldRecords() {
+  if (!window.confirm(&#x27;Delete student and teacher attendance records older than six months? Leave applications will be kept.&#x27;)) {
+    return;
+  }
+  try {
+    const result = await requestJson(&#x27;/api/calendar&#x27;, { method: &#x27;DELETE&#x27; });
+    showNotice(&#x27;Old records deleted: &#x27; + result.deletedStudentRecords + &#x27; student and &#x27;
+      + result.deletedTeacherRecords + &#x27; teacher records.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  }
+}
+
+// Open the browser&#x27;s print dialog so the report can be saved as a PDF.
+function downloadCalendarPdf() {
+  window.print();
+}
+
+// ================= 8. STUDENT ADD, REMOVE, AND ATTENDANCE ACTIONS =================
+// Open the student form and lock a teacher to their assigned branch.
+function openStudentDialog() {
+  studentForm.reset();
+  studentBranch.disabled = session.role === &#x27;teacher&#x27;;
+  if (session.role === &#x27;teacher&#x27;) {
+    studentBranch.value = session.branch;
+  }
+  studentDialog.showModal();
+}
+
+// Save the new student, keeping teacher-created records within the teacher&#x27;s branch.
+async function addStudent(event) {
+  event.preventDefault();
+  const submitButton = studentForm.querySelector(&#x27;button[type=&quot;submit&quot;]&#x27;);
+  submitButton.disabled = true;
+  const fields = Object.fromEntries(new FormData(studentForm));
+  if (session.role === &#x27;teacher&#x27;) {
+    fields.branch = session.branch;
+  }
+  try {
+    await requestJson(&#x27;/api/students&#x27;, { method: &#x27;POST&#x27;, body: JSON.stringify(fields) });
+    studentDialog.close();
+    showNotice(&#x27;Student added to the branch directory.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+// Confirm removal before asking the server to delete a student and their history.
+async function removeStudent(rollNo) {
+  if (!window.confirm(&#x27;Remove student &#x27; + rollNo + &#x27; and their attendance history?&#x27;)) {
+    return;
+  }
+  try {
+    await requestJson(&#x27;/api/students?rollNo=&#x27; + encodeURIComponent(rollNo), { method: &#x27;DELETE&#x27; });
+    showNotice(&#x27;Student and attendance history removed.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  }
+}
+
+// Save present/absent status and refresh the attendance table.
+async function markAttendance(rollNo, status) {
+  try {
+    let locationFields = {};
+    if (session.role === &#x27;teacher&#x27;) {
+      const location = await getBrowserLocation();
+      validateBrowserLocation(location);
+      locationFields = getLocationFields(location);
+    }
+    await requestJson(&#x27;/api/attendance&#x27;, {
+      method: &#x27;POST&#x27;,
+      body: JSON.stringify(Object.assign({ rollNo: rollNo, status: status }, locationFields))
+    });
+    showNotice(&#x27;Attendance marked &#x27; + status + &#x27;.&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  }
+}
+
+// Submit a student&#x27;s attendance with today&#x27;s teacher code and current browser location.
+async function submitStudentAttendance(event) {
+  event.preventDefault();
+  const form = event.target;
+  const submitButton = form.querySelector(&#x27;button[type=&quot;submit&quot;]&#x27;);
+  submitButton.disabled = true;
+  try {
+    const location = await getBrowserLocation();
+    validateBrowserLocation(location);
+    const attendanceDetails = Object.assign({
+      dailyCode: form.elements.dailyCode.value.trim()
+    }, getLocationFields(location));
+    await requestJson(&#x27;/api/student-attendance&#x27;, {
+      method: &#x27;POST&#x27;,
+      body: JSON.stringify(attendanceDetails)
+    });
+    showNotice(&#x27;Attendance Marked Successfully!&#x27;, false);
+    await renderCurrentPage();
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+    } else {
+      showNotice(error.message, true);
+    }
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+// ================= 9. EVENT WIRING AND SESSION RESUME =================
+// Delegate dynamic table and Add buttons from the main content area.
+pageContent.addEventListener(&#x27;click&#x27;, function (event) {
+  const button = event.target.closest(&#x27;button[data-action]&#x27;);
+  if (!button) {
+    return;
+  }
+  if (button.dataset.action === &#x27;add-student&#x27;) {
+    openStudentDialog();
+  } else if (button.dataset.action === &#x27;remove-student&#x27;) {
+    removeStudent(button.dataset.roll);
+  } else if (button.dataset.action === &#x27;mark-attendance&#x27;) {
+    markAttendance(button.dataset.roll, button.dataset.status);
+  } else if (button.dataset.action === &#x27;open-leave&#x27;) {
+    openLeaveDialog();
+  } else if (button.dataset.action === &#x27;review-leave&#x27;) {
+    reviewLeaveApplication(button.dataset.leaveId, button.dataset.status);
+  } else if (button.dataset.action === &#x27;download-calendar&#x27;) {
+    downloadCalendarPdf();
+  } else if (button.dataset.action === &#x27;delete-old-records&#x27;) {
+    deleteOldRecords();
+  }
+});
+
+// Handle dynamic attendance, leave, and calendar forms.
+pageContent.addEventListener(&#x27;submit&#x27;, function (event) {
+  if (event.target.id === &#x27;selfAttendanceForm&#x27;) {
+    submitStudentAttendance(event);
+  } else if (event.target.id === &#x27;calendarFilterForm&#x27;) {
+    event.preventDefault();
+    const fields = new FormData(event.target);
+    calendarFromDate = fields.get(&#x27;fromDate&#x27;);
+    calendarToDate = fields.get(&#x27;toDate&#x27;);
+    calendarBranch = fields.get(&#x27;branch&#x27;);
+    renderCurrentPage();
+  }
+});
+
+// Handle navigation, login form, dialog controls, and logout actions.
+mainNavigation.addEventListener(&#x27;click&#x27;, function (event) {
+  const tab = event.target.closest(&#x27;.nav-tab&#x27;);
+  if (tab &amp;&amp; !tab.hidden) {
+    navigateTo(tab.dataset.page, tab.dataset.branch || &#x27;&#x27;);
+  }
+});
+roleSelector.addEventListener(&#x27;change&#x27;, updateLoginFields);
+loginForm.addEventListener(&#x27;submit&#x27;, submitLogin);
+logoutButton.addEventListener(&#x27;click&#x27;, logout);
+studentForm.addEventListener(&#x27;submit&#x27;, addStudent);
+leaveForm.addEventListener(&#x27;submit&#x27;, submitLeaveApplication);
+calendarButton.addEventListener(&#x27;click&#x27;, function () {
+  if (session &amp;&amp; session.role === &#x27;admin&#x27;) {
+    navigateTo(&#x27;calendar&#x27;, &#x27;&#x27;);
+  }
+});
+document.querySelector(&#x27;#closeDialogButton&#x27;).addEventListener(&#x27;click&#x27;, function () { studentDialog.close(); });
+document.querySelector(&#x27;#cancelDialogButton&#x27;).addEventListener(&#x27;click&#x27;, function () { studentDialog.close(); });
+document.querySelector(&#x27;#closeLeaveDialogButton&#x27;).addEventListener(&#x27;click&#x27;, function () { leaveDialog.close(); });
+document.querySelector(&#x27;#cancelLeaveDialogButton&#x27;).addEventListener(&#x27;click&#x27;, function () { leaveDialog.close(); });
+
+// Restore a valid login after a page refresh, or return to the sign-in form.
+async function resumeSession() {
+  updateLoginFields();
+  if (!token) {
+    showLogin(&#x27;&#x27;);
+    return;
+  }
+  try {
+    const userSession = await requestJson(&#x27;/api/me&#x27;);
+    if (userSession.role === &#x27;teacher&#x27;) {
+      try {
+        const location = await getBrowserLocation();
+        validateBrowserLocation(location);
+        const checkIn = await requestJson(&#x27;/api/teacher-checkin&#x27;, {
+          method: &#x27;POST&#x27;,
+          body: JSON.stringify(getLocationFields(location))
+        });
+        userSession.dailyCode = checkIn.dailyCode;
+      } catch (error) {
+        showDashboard(userSession);
+        await renderCurrentPage();
+        showNotice(error.message, true);
+        return;
+      }
+    }
+    showDashboard(userSession);
+    await renderCurrentPage();
+  } catch (error) {
+    showLogin(&#x27;Your session expired. Please sign in again.&#x27;);
+  }
+}
+
+resumeSession();
+</code></pre></section>
+</body>
+</html>

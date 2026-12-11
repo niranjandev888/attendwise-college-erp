@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- ================= 1. DOCUMENT SETUP ================= -->
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Attendwise | College Attendance ERP</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <!-- ================= 2. UNIFIED LOGIN ================= -->
+  <section id="loginScreen" class="login-screen">
+    <div class="login-card">
+      <a class="brand login-brand" href="/" aria-label="Attendwise home">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <span class="brand-copy"><strong>Attend<span>wise</span></strong><small>COLLEGE ATTENDANCE ERP</small></span>
+      </a>
+      <p class="eyebrow">WELCOME BACK</p>
+      <h1>Sign in to Attendwise</h1>
+      <p class="login-copy">One secure entry point for administrators, teachers, and students.</p>
+      <form id="loginForm">
+        <label class="form-field">Sign in as
+          <select id="roleSelector" name="role">
+            <option value="admin">Admin / Principal</option>
+            <option value="teacher">Teacher</option>
+            <option value="student">Student</option>
+          </select>
+        </label>
+        <label class="form-field">Name
+          <input id="loginName" name="name" required autocomplete="username" placeholder="Your full name">
+        </label>
+        <label id="loginPasswordField" class="form-field">Password
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Admin password">
+        </label>
+        <label id="loginIdentifierField" class="form-field" hidden>Roll number or enrollment number
+          <input id="loginIdentifier" name="identifier" autocomplete="off" placeholder="e.g. CSE001 or ENR-CSE001">
+        </label>
+        <div id="loginError" class="login-error" role="alert" hidden></div>
+        <button class="primary-button login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+      </form>
+      <div class="login-hint">
+        <strong>Demo credentials</strong>
+        <span>Admin: <code>Admin</code> / <code>admin123</code></span>
+        <span>Teacher: <code>Asha Sharma</code> / <code>CSE355</code></span>
+        <span>Student: <code>Niranjan</code> / <code>DCS001</code></span>
+      </div>
+    </div>
+    <p class="login-footer">MULTI-BRANCH COLLEGE ATTENDANCE ERP</p>
+  </section>
+
+  <!-- ================= 3. APPLICATION NAVIGATION ================= -->
+  <div id="dashboard" class="page-shell" hidden>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Attendwise home">
+        <span class="brand-mark" aria-hidden="true">A</span>
+        <span class="brand-copy"><strong>Attend<span>wise</span></strong><small>COLLEGE ATTENDANCE ERP</small></span>
+      </a>
+      <div class="header-actions">
+        <button id="calendarButton" class="calendar-button" type="button" hidden>Calendar</button>
+        <span id="sessionBadge" class="session-badge"></span>
+        <div class="server-status"><span class="status-dot"></span> System online</div>
+        <button id="logoutButton" class="logout-button" type="button">Logout</button>
+      </div>
+    </header>
+    <nav id="mainNavigation" class="main-navigation" aria-label="Main navigation">
+      <button class="nav-tab active" type="button" data-page="dashboard">Dashboard</button>
+      <button class="nav-tab" type="button" data-page="admin" data-roles="admin">Admin</button>
+      <button class="nav-tab" type="button" data-page="attendance" data-roles="admin,teacher">Teacher Attendance</button>
+      <button class="nav-tab" type="button" data-page="branch" data-branch="Computer Science and Engineering">Computer Science and Engineering</button>
+      <button class="nav-tab" type="button" data-page="branch" data-branch="Electrical Engineering">Electrical Engineering</button>
+      <button class="nav-tab" type="button" data-page="branch" data-branch="Electrical (I.C.)">Electrical (I.C.)</button>
+      <button class="nav-tab" type="button" data-page="branch" data-branch="Electronics Engineering">Electronics Engineering</button>
+      <button class="nav-tab" type="button" data-page="branch" data-branch="Industrial Control">Industrial Control</button>
+    </nav>
+
+    <!-- ================= 4. ROLE-AWARE PAGE CONTENT ================= -->
+    <main>
+      <div id="pageContent"></div>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    </main>
+  </div>
+
+  <!-- ================= 5. STUDENT EDITOR ================= -->
+  <dialog id="studentDialog" class="student-dialog">
+    <form id="studentForm">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">STUDENT DIRECTORY</p><h2>Add a student</h2></div>
+        <button class="icon-button" id="closeDialogButton" type="button" aria-label="Close dialog">×</button>
+      </div>
+      <p class="section-copy">Student records are saved to the college directory.</p>
+      <label class="form-field">Student name<input name="name" required maxlength="60" placeholder="Full name"></label>
+      <label class="form-field">Roll number<input name="rollNo" required maxlength="60" placeholder="e.g. CSE001"></label>
+      <label class="form-field">Enrollment number<input name="enrollmentNo" required maxlength="60" placeholder="e.g. ENR-CSE001"></label>
+      <label class="form-field">Branch
+        <select id="studentBranch" name="branch" required>
+          <option value="Computer Science and Engineering">Computer Science and Engineering</option>
+          <option value="Electrical Engineering">Electrical Engineering</option>
+          <option value="Electrical (I.C.)">Electrical (I.C.)</option>
+          <option value="Electronics Engineering">Electronics Engineering</option>
+          <option value="Industrial Control">Industrial Control</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button class="secondary-button" id="cancelDialogButton" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Add student</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ================= 6. STUDENT LEAVE APPLICATION ================= -->
+  <dialog id="leaveDialog" class="student-dialog">
+    <form id="leaveForm">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">STUDENT REQUEST</p><h2>Leave / Chhuti application</h2></div>
+        <button class="icon-button" id="closeLeaveDialogButton" type="button" aria-label="Close dialog">×</button>
+      </div>
+      <p class="section-copy">This application is sent to your branch teacher for review.</p>
+      <label class="form-field">Student name<input id="leaveStudentName" name="studentName" readonly></label>
+      <label class="form-field">Roll / Enrollment No<input id="leaveStudentIdentifier" name="studentIdentifier" readonly></label>
+      <label class="form-field">Branch<input id="leaveStudentBranch" name="branch" readonly></label>
+      <label class="form-field">Leave from<input name="fromDate" type="date" required></label>
+      <label class="form-field">Leave to<input name="toDate" type="date" required></label>
+      <label class="form-field">Problem / Reason<textarea name="reason" required maxlength="500" rows="4" placeholder="Explain why you need leave"></textarea></label>
+      <div class="dialog-actions">
+        <button class="secondary-button" id="cancelLeaveDialogButton" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Submit application</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
